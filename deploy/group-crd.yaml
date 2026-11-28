@@ -61,7 +61,7 @@ spec:
                   - rule: '!has(self.prefix) || isCIDR(self.prefix)'
                   - rule: '!has(self.group) || size(self.group) > 0'
                   - rule: '!has(self.ports) || (has(self.protocol) && (self.protocol == ''tcp'' || self.protocol == ''udp''))'
-                  - rule: '!has(self.ports) || (size(self.ports) > 0 && self.ports.all(p, p.matches(''^[0-9]{1,5}(-[0-9]{1,5})?$'') && p.split(''-'').all(n, int(n) >= 1 && int(n) <= 65535) && int(p.split(''-'')[0]) <= int(p.split(''-'')[size(p.split(''-'')) - 1])))'
+                  - rule: '!has(self.ports) || (size(self.ports) > 0 && self.ports.all(p, p.matches(''^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$'') && p.split(''-'').all(n, int(n) <= 65535) && int(p.split(''-'')[0]) <= int(p.split(''-'')[size(p.split(''-'')) - 1])))'
                 maxItems: 256
                 type: array
             required:

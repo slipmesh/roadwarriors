@@ -9,3 +9,13 @@ spec:
     - {action: allow, group: office, protocol: tcp, ports: ["22", "8000-8100"]}
     - {action: deny, prefix: 192.0.2.0/24}
     - {action: allow, prefix: "::/0", protocol: icmpv6}
+---
+# What every client is held to when nothing is restricted.
+apiVersion: slipmesh.net/v1alpha1
+kind: RoadwarriorGroup
+metadata:
+  name: all
+spec:
+  rules:
+    - {action: allow, prefix: 0.0.0.0/0}
+    - {action: allow, prefix: "::/0"}

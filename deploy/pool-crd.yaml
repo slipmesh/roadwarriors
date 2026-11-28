@@ -72,7 +72,7 @@ spec:
                   x-kubernetes-validations:
                   - rule: self.publicKey.matches('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')
                   - rule: size(self.name) > 0
-                  - rule: size(self.allowedIPs) > 0 && self.allowedIPs.all(p, isCIDR(p))
+                  - rule: size(self.allowedIPs) > 0 && self.allowedIPs.all(p, isCIDR(p) && cidr(p).prefixLength() > 0 && cidr(p) == cidr(p).masked())
                   - rule: size(self.groups) > 0 && self.groups.all(g, size(g) > 0 && self.groups.exists_one(h, h == g))
                 maxItems: 256
                 type: array
@@ -107,7 +107,9 @@ spec:
                 minimum: 0.0
                 type: integer
               secretName:
-                description: The Secret in the agent's namespace that holds the pool's private key and obfuscation.
+                description: |-
+                  The Secret in the agent's namespace that holds the pool's private key and, unless the pool is
+                  plain WireGuard, its obfuscation.
                 maxLength: 253
                 type: string
             required:
@@ -177,7 +179,9 @@ spec:
                       - type
                       x-kubernetes-list-type: map
                     interface:
-                      description: The pool's interface on the node.
+                      description: |-
+                        The pool's interface on the node; left out when its name would not fit the kernel's 15
+                        bytes.
                       maxLength: 15
                       type: string
                     node:
@@ -188,7 +192,6 @@ spec:
                       type: integer
                   required:
                   - clients
-                  - interface
                   - node
                   - observedGeneration
                   type: object

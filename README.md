@@ -31,27 +31,35 @@ One per pool; the agent names the pool's interface after it, behind its own pref
   the same for IPv6, which may be left out;
 - `endpoint`: the host or address client configs dial, at `port`;
 - `dns`: the `DNS =` of client configs, addresses; left out, configs carry none;
-- `secretName`: the Secret that holds the pool's private key and obfuscation;
+- `secretName`: the pool's Secret, below;
 - `clients`, at most 256, each with:
   - `publicKey`: its WireGuard public key, unique in the pool;
   - `name`: unique in the pool;
-  - `allowedIPs`: its addresses, at least one;
+  - `allowedIPs`: its addresses, at least one, each a network with no host bits set and not `/0`;
   - `groups`: the `RoadwarriorGroup`s it is held to, in the order they are tried, at least one,
     none twice.
 
 `status.nodes` holds one entry per node, which that node writes: `observedGeneration`, the
-`interface`, the count of `clients` configured on it, and the `Ready` condition.
+`interface`, left out when its name would not fit the kernel's 15 bytes, the count of `clients`
+configured on it, and the `Ready` condition. The condition's reason is one of `Configured`,
+`Overlap`, `SecretUnreadable`, `GroupMissing`, `ClientsOverlap`, `KernelRefused` and `NameTooLong`.
+
+The pool's Secret is an `Opaque` one in the namespace `slipmesh`, with `privateKey`, the pool's
+private key in base64, and `obfuscation`, the AmneziaWG obfuscation as YAML, left out for plain
+WireGuard; [`docs/example/secret.yaml`](docs/example/secret.yaml) is one.
 
 ### `RoadwarriorGroup`
 
-[`docs/example/group.yaml`](docs/example/group.yaml) is a group with each kind of rule. `rules` is
+[`docs/example/group.yaml`](docs/example/group.yaml) holds a group with each kind of rule, and `all`, which
+restricts nothing. `rules` is
 ordered, at least one, each with:
 
 - `action`: `allow` or `deny`;
 - one destination: `prefix`, a network, or `group`, the `allowedIPs` of that group's clients in
   every pool;
 - `protocol`: `tcp`, `udp`, `icmp` or `icmpv6`; left out, any;
-- `ports`: each a port or `<first>-<last>`, only with `tcp` or `udp`; left out, every port.
+- `ports`: each a port or `<first>-<last>`, with no leading zero, only with `tcp` or `udp`; left
+  out, every port.
 
 What a client starts is held to its groups' rules in its order, a group's rules in theirs, and the
 first match decides; no match is a deny. Replies, and connections from elsewhere to the client, are

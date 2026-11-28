@@ -72,7 +72,8 @@ pub struct PoolSpec {
     #[schemars(with = "Vec<String>", length(max = MAX_DNS), inner(length(max = MAX_IP)))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<Vec<String>>,
-    /// The Secret in the agent's namespace that holds the pool's private key and obfuscation.
+    /// The Secret in the agent's namespace that holds the pool's private key and, unless the pool is
+    /// plain WireGuard, its obfuscation.
     #[schemars(length(max = MAX_NAME))]
     pub secret_name: String,
     #[schemars(length(max = MAX_CLIENTS))]
@@ -84,7 +85,9 @@ pub struct PoolSpec {
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 #[x_kube(validation = "self.publicKey.matches('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')")]
 #[x_kube(validation = "size(self.name) > 0")]
-#[x_kube(validation = "size(self.allowedIPs) > 0 && self.allowedIPs.all(p, isCIDR(p))")]
+#[x_kube(
+    validation = "size(self.allowedIPs) > 0 && self.allowedIPs.all(p, isCIDR(p) && cidr(p).prefixLength() > 0 && cidr(p) == cidr(p).masked())"
+)]
 #[x_kube(
     validation = "size(self.groups) > 0 && self.groups.all(g, size(g) > 0 && self.groups.exists_one(h, h == g))"
 )]
@@ -121,9 +124,11 @@ pub struct NodeStatus {
     #[schemars(length(max = MAX_NAME))]
     pub node: String,
     pub observed_generation: i64,
-    /// The pool's interface on the node.
-    #[schemars(length(max = 15))]
-    pub interface: String,
+    /// The pool's interface on the node; left out when its name would not fit the kernel's 15
+    /// bytes.
+    #[schemars(with = "String", length(max = 15))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
     /// The clients configured on it.
     pub clients: u32,
     #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["type"]))]
@@ -159,7 +164,7 @@ pub struct GroupSpec {
     validation = "!has(self.ports) || (has(self.protocol) && (self.protocol == 'tcp' || self.protocol == 'udp'))"
 )]
 #[x_kube(
-    validation = "!has(self.ports) || (size(self.ports) > 0 && self.ports.all(p, p.matches('^[0-9]{1,5}(-[0-9]{1,5})?$') && p.split('-').all(n, int(n) >= 1 && int(n) <= 65535) && int(p.split('-')[0]) <= int(p.split('-')[size(p.split('-')) - 1])))"
+    validation = "!has(self.ports) || (size(self.ports) > 0 && self.ports.all(p, p.matches('^[1-9][0-9]{0,4}(-[1-9][0-9]{0,4})?$') && p.split('-').all(n, int(n) <= 65535) && int(p.split('-')[0]) <= int(p.split('-')[size(p.split('-')) - 1])))"
 )]
 #[cfg_attr(test, x_kube(cel))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -222,6 +227,11 @@ mod tests {
         value
     }
 
+    fn without(mut value: Value, key: &str) -> Value {
+        value.as_object_mut().unwrap().remove(key);
+        value
+    }
+
     #[test]
     fn a_client_has_a_key_a_name_its_addresses_and_distinct_groups() {
         let ok = client("laptop", KEY_A);
@@ -250,6 +260,22 @@ mod tests {
                 ),
                 (with(ok.clone(), "name", json!("")), false),
                 (with(ok.clone(), "allowedIPs", json!([])), false),
+                (
+                    with(ok.clone(), "allowedIPs", json!(["203.0.113.0/28"])),
+                    true,
+                ),
+                // A route through the pool's interface for every destination.
+                (with(ok.clone(), "allowedIPs", json!(["0.0.0.0/0"])), false),
+                (with(ok.clone(), "allowedIPs", json!(["::/0"])), false),
+                // The kernel refuses a route with host bits set.
+                (
+                    with(ok.clone(), "allowedIPs", json!(["203.0.113.5/28"])),
+                    false,
+                ),
+                (
+                    with(ok.clone(), "allowedIPs", json!(["2001:db8::5/64"])),
+                    false,
+                ),
                 (
                     with(ok.clone(), "allowedIPs", json!(["203.0.113.5"])),
                     false,
@@ -284,6 +310,8 @@ mod tests {
                     true,
                 ),
                 (with(pool(), "clients", json!([])), true),
+                // As serde writes a pool whose last client went.
+                (without(pool(), "clients"), true),
                 (with(pool(), "nodes", json!([])), false),
                 (with(pool(), "port", json!(0)), false),
                 (with(pool(), "address", json!("203.0.113.1")), false),
@@ -339,6 +367,12 @@ mod tests {
                 (rule(json!({"protocol": "icmp", "ports": ["443"]})), false),
                 (rule(json!({"protocol": "tcp", "ports": []})), false),
                 (rule(json!({"protocol": "tcp", "ports": ["0"]})), false),
+                // nft reads a leading zero as octal.
+                (rule(json!({"protocol": "tcp", "ports": ["0443"]})), false),
+                (
+                    rule(json!({"protocol": "tcp", "ports": ["443-0800"]})),
+                    false,
+                ),
                 (rule(json!({"protocol": "tcp", "ports": ["65536"]})), false),
                 (
                     rule(json!({"protocol": "tcp", "ports": ["8100-8000"]})),
@@ -388,14 +422,21 @@ mod tests {
         }
         assert_eq!(pool.spec.clients.len(), 2);
 
-        let group: RoadwarriorGroup =
-            sliplib_yaml::from_str(include_str!("../docs/example/group.yaml")).unwrap();
-        let spec = serde_json::to_value(&group.spec).unwrap();
-        GroupSpec::validate_cel(&spec, None).unwrap();
-        for rule in spec["rules"].as_array().unwrap() {
-            GroupRule::validate_cel(rule, None).unwrap();
+        let groups = sliplib_yaml::MultiDoc::parse(include_str!("../docs/example/group.yaml"))
+            .unwrap()
+            .documents()
+            .iter()
+            .map(|document| document.deserialize::<RoadwarriorGroup>().unwrap())
+            .collect::<Vec<_>>();
+        for group in &groups {
+            let spec = serde_json::to_value(&group.spec).unwrap();
+            GroupSpec::validate_cel(&spec, None).unwrap();
+            for rule in spec["rules"].as_array().unwrap() {
+                GroupRule::validate_cel(rule, None).unwrap();
+            }
         }
-        assert_eq!(group.spec.rules.len(), 4);
+        let rules = groups.iter().map(|group| group.spec.rules.len());
+        assert_eq!(rules.collect::<Vec<_>>(), [4, 2]);
     }
 
     #[test]

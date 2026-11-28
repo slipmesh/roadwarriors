@@ -22,7 +22,7 @@ jobs:
     uses: slipmesh/.github/.github/workflows/rust.yml@v4.0.2
 
   # The API server's own checks of the CRDs, their rules' cost among them, which no local evaluator
-  # estimates, and the examples against them.
+  # estimates, and the examples against them, the Secret's among them.
   apiserver:
     runs-on: ubuntu-26.04
     steps:
@@ -37,6 +37,8 @@ jobs:
           kubectl apply -f deploy/pool-crd.yaml -f deploy/group-crd.yaml
           kubectl wait --for condition=established --timeout=60s crd/roadwarriorpools.slipmesh.net crd/roadwarriorgroups.slipmesh.net
           kubectl apply --dry-run=server -f docs/example/pool.yaml -f docs/example/group.yaml
+          kubectl create namespace slipmesh
+          kubectl apply --dry-run=server -f docs/example/secret.yaml
 
   release-commit:
     if: github.event_name == 'push'
