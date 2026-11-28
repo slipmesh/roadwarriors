@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 // Every list and string is bounded: the API server sizes a CEL rule's cost from the bounds, and
 // refuses the CRD without them.
 const MAX_NODES: u32 = 100;
-const MAX_CLIENTS: u32 = 1000;
+/// Two rules cost in proportion to it, one to its square, and the API server refuses a rule whose
+/// estimate times its list's bound passes 10^7: 256, a /24's worth of clients, keeps both under it.
+const MAX_CLIENTS: u32 = 256;
 const MAX_DNS: u32 = 8;
 const MAX_ALLOWED_IPS: u32 = 16;
 const MAX_CLIENT_GROUPS: u32 = 16;

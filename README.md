@@ -32,7 +32,7 @@ One per pool; the agent names the pool's interface after it, behind its own pref
 - `endpoint`: the host or address client configs dial, at `port`;
 - `dns`: the `DNS =` of client configs, addresses; left out, configs carry none;
 - `secretName`: the Secret that holds the pool's private key and obfuscation;
-- `clients`, each with:
+- `clients`, at most 256, each with:
   - `publicKey`: its WireGuard public key, unique in the pool;
   - `name`: unique in the pool;
   - `allowedIPs`: its addresses, at least one;

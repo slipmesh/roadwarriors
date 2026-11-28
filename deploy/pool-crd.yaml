@@ -74,7 +74,7 @@ spec:
                   - rule: size(self.name) > 0
                   - rule: size(self.allowedIPs) > 0 && self.allowedIPs.all(p, isCIDR(p))
                   - rule: size(self.groups) > 0 && self.groups.all(g, size(g) > 0 && self.groups.exists_one(h, h == g))
-                maxItems: 1000
+                maxItems: 256
                 type: array
                 x-kubernetes-list-map-keys:
                 - publicKey
