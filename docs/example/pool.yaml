@@ -1,0 +1,22 @@
+# An example pool; every network, name and key is reserved for documentation or a fixed pattern.
+apiVersion: slipmesh.net/v1alpha1
+kind: RoadwarriorPool
+metadata:
+  name: north
+spec:
+  nodes: [node-a]
+  port: 51820
+  address: 203.0.113.1/27
+  address6: 2001:db8::1/64
+  endpoint: node-a.example.com
+  dns: [203.0.113.53]
+  secretName: north
+  clients:
+    - publicKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      name: laptop
+      allowedIPs: [203.0.113.5/32, 2001:db8::5/128]
+      groups: [office, all]
+    - publicKey: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=
+      name: phone
+      allowedIPs: [203.0.113.6/32]
+      groups: [all]

@@ -1,0 +1,11 @@
+# An example group; every network and name is reserved for documentation.
+apiVersion: slipmesh.net/v1alpha1
+kind: RoadwarriorGroup
+metadata:
+  name: office
+spec:
+  rules:
+    - {action: allow, prefix: 192.0.2.53/32, protocol: udp, ports: ["53"]}
+    - {action: allow, group: office, protocol: tcp, ports: ["22", "8000-8100"]}
+    - {action: deny, prefix: 192.0.2.0/24}
+    - {action: allow, prefix: "::/0", protocol: icmpv6}

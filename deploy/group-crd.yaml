@@ -1,0 +1,77 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: roadwarriorgroups.slipmesh.net
+spec:
+  group: slipmesh.net
+  names:
+    kind: RoadwarriorGroup
+    plural: roadwarriorgroups
+    singular: roadwarriorgroup
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: 'The ordered rules for what a client of the group may start: the first match decides'
+        properties:
+          spec:
+            description: Read strictly, as a pool is.
+            properties:
+              rules:
+                items:
+                  description: One destination, a network or another group's clients, with an optional protocol and ports.
+                  properties:
+                    action:
+                      enum:
+                      - allow
+                      - deny
+                      type: string
+                    group:
+                      description: 'Another `RoadwarriorGroup`: the `allowedIPs` of its clients, in every pool.'
+                      maxLength: 253
+                      type: string
+                    ports:
+                      description: Destination ports, each `<port>` or `<first>-<last>`; every port when left out.
+                      items:
+                        maxLength: 11
+                        type: string
+                      maxItems: 64
+                      type: array
+                    prefix:
+                      maxLength: 49
+                      type: string
+                    protocol:
+                      description: Any protocol when left out.
+                      enum:
+                      - tcp
+                      - udp
+                      - icmp
+                      - icmpv6
+                      type: string
+                  required:
+                  - action
+                  type: object
+                  x-kubernetes-validations:
+                  - rule: '[has(self.prefix), has(self.group)].filter(x, x).size() == 1'
+                  - rule: '!has(self.prefix) || isCIDR(self.prefix)'
+                  - rule: '!has(self.group) || size(self.group) > 0'
+                  - rule: '!has(self.ports) || (has(self.protocol) && (self.protocol == ''tcp'' || self.protocol == ''udp''))'
+                  - rule: '!has(self.ports) || (size(self.ports) > 0 && self.ports.all(p, p.matches(''^[0-9]{1,5}(-[0-9]{1,5})?$'') && p.split(''-'').all(n, int(n) >= 1 && int(n) <= 65535) && int(p.split(''-'')[0]) <= int(p.split(''-'')[size(p.split(''-'')) - 1])))'
+                maxItems: 256
+                type: array
+            required:
+            - rules
+            type: object
+            x-kubernetes-validations:
+            - rule: size(self.rules) > 0
+        required:
+        - spec
+        title: RoadwarriorGroup
+        type: object
+    served: true
+    storage: true
