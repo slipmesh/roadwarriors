@@ -182,6 +182,12 @@ pub fn render(
     Ok(out)
 }
 
+/// The table of no client: all that comes in on the agent's interfaces is dropped, but replies.
+pub fn closed(prefix: &str) -> String {
+    render(&[], &[], &[], prefix)
+        .unwrap_or_else(|missing| unreachable!("a table of no client names {missing}"))
+}
+
 /// IPv4 and IPv6 apart, as nftables types them.
 #[derive(Debug, Clone)]
 struct Families<T> {
@@ -507,6 +513,17 @@ mod tests {
             json!([client("laptop", &["203.0.113.5/32"], &["all"])]),
             &[all()],
         )
+    }
+
+    #[test]
+    fn the_closed_table_drops_all_but_replies_on_the_pools_interfaces() {
+        let closed = closed("rw-");
+        let open = table(
+            json!([client("laptop", &["203.0.113.5/32"], &["all"])]),
+            &[all()],
+        );
+        assert_eq!(chain(&closed, "prerouting"), chain(&open, "prerouting"));
+        assert!(!closed.contains("elements"), "{closed}");
     }
 
     #[test]

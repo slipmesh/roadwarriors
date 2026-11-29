@@ -153,6 +153,12 @@ async fn what_a_client_starts_is_held_to_its_groups_and_the_rest_passes() {
     .await
     .unwrap();
 
+    // Closed, all a client starts drops.
+    nft::apply(Path::new(NFT), &acl::closed("rw-"))
+        .await
+        .unwrap();
+    assert!(!answered(&laptop.probe, "192.0.2.5:4000"));
+
     let north = pool(
         "north",
         json!([client("laptop", "198.51.100.2/32", &["staff", "rest"])]),

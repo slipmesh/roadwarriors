@@ -457,7 +457,19 @@ impl Pass<'_> {
                 None
             }
             Err(missing) => {
-                tracing::error!(error = %missing, "the ACL is left as it is");
+                // Where none is loaded, as after a reboot, the interfaces would otherwise run open.
+                let closed = acl::closed(self.prefix);
+                if nft::all_present(Path::new(NFT), &closed)
+                    .await
+                    .context("failed to list the nftables tables")?
+                {
+                    tracing::error!(error = %missing, "the ACL is left as it is");
+                } else {
+                    nft::apply(Path::new(NFT), &closed)
+                        .await
+                        .context("failed to apply the closed ACL")?;
+                    tracing::error!(error = %missing, "the ACL is closed: no client passes");
+                }
                 Some(missing)
             }
         };

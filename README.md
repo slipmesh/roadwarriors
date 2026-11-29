@@ -67,7 +67,8 @@ the agent:
 
 - applies the ACL of the pools it runs as the nftables table `inet roadwarriors`, hooked on
   prerouting before DNAT; where a client or a rule names a group that does not exist, it leaves the
-  table as it was, and each pool it runs is not ready, with the reason `GroupMissing`;
+  table as it was, or loads one that passes no client where none is loaded, and each pool it runs is
+  not ready, with the reason `GroupMissing`;
 - runs each pool that names the node as an AmneziaWG interface named `rw-<pool>`, with its key,
   port and obfuscation and a peer per client;
 - deletes each `amneziawg` interface of its prefix that no running pool names, a refused pool's
