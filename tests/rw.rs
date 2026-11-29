@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const KEY_C: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
+const KEY_D: &str = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA=";
 
 fn rw(args: &[&str], stdin: &str) -> Output {
     let output = run(args, stdin);
@@ -131,6 +132,26 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
             .unwrap()
             .contains(&format!("{line}\n"))
     );
+    // Nothing given with a public key would be used.
+    let ignored = run(
+        &[
+            "add",
+            "--pool",
+            pool_arg,
+            "--name",
+            "tv",
+            "--allowed-ips",
+            "203.0.113.31",
+            "--groups",
+            "all",
+            "--public-key",
+            KEY_D,
+            "--qr",
+        ],
+        "",
+    );
+    assert!(!ignored.status.success(), "{ignored:?}");
+    assert_eq!(clients(&pool), ["laptop", "phone", "tablet", "watch"]);
     let both = run(
         &[
             "config",

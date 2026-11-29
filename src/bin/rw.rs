@@ -29,10 +29,11 @@ enum Command {
         #[arg(long)]
         allowed_ips: String,
         /// Comma-separated, in the order they are tried.
-        #[arg(long, value_delimiter = ',')]
+        #[arg(long, value_delimiter = ',', required = true)]
         groups: Vec<String>,
-        /// The client's own key, whose private half stays with it.
-        #[arg(long)]
+        /// The client's own key, whose private half stays with it: no config is printed, so
+        /// nothing that prints one goes with it.
+        #[arg(long, conflicts_with_all = ["secret", "endpoint", "qr", "invert"])]
         public_key: Option<String>,
         #[command(flatten)]
         print: Print,
@@ -94,10 +95,13 @@ fn main() -> Result<()> {
                 public_key: public_key.as_deref(),
             };
             let config = client::add(&mut pool, new, secret.as_ref(), print.endpoint.as_deref())?;
+            // The printed config is the only copy of a generated key: nothing that can fail is
+            // left between writing the manifest and printing it.
+            let shown = config.map(|text| shown(&text, &print)).transpose()?;
             write_pool(&path, &pool)?;
             eprintln!("added client {name:?} to {}", path.display());
-            if let Some(text) = config {
-                show(&text, &print)?;
+            if let Some(shown) = shown {
+                print!("{shown}");
             }
         }
         Command::Remove { pool: path, name } => {
@@ -136,22 +140,23 @@ fn main() -> Result<()> {
                 private_key.as_ref(),
                 print.endpoint.as_deref(),
             )?;
-            show(&text, &print)?;
+            print!("{}", shown(&text, &print)?);
         }
     }
     Ok(())
 }
 
-fn show(text: &str, print: &Print) -> Result<()> {
-    println!("{text}");
+/// The config, and its QR code if asked for, as printed.
+fn shown(text: &str, print: &Print) -> Result<String> {
+    let mut shown = format!("{text}\n");
     if print.qr {
-        println!("\n{}", client::render_qr(text, print.invert)?);
+        shown.push_str(&format!("\n{}\n", client::render_qr(text, print.invert)?));
     }
-    Ok(())
+    Ok(shown)
 }
 
 fn read_pool(path: &Path) -> Result<RoadwarriorPool> {
-    Ok(sliplib_yaml::read(path)?)
+    sliplib_yaml::read(path).with_context(|| format!("{} is not a RoadwarriorPool", path.display()))
 }
 
 fn write_pool(path: &Path, pool: &RoadwarriorPool) -> Result<()> {

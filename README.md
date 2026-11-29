@@ -89,9 +89,10 @@ cargo build --release --bin rw
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
 print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a
-scanner that refuses a dark terminal's. Both refuse a pool the API server would, by the CRD's own
-rules, and `add` a public key the pool already holds too; the manifest is written back without its
-comments.
+scanner that refuses a dark terminal's; `add` takes them only for a key it generates, not with
+`--public-key`. Both refuse a pool by the CRD's CEL rules, and `add` a public key the pool already
+holds too; the lengths and counts the CRD bounds are left to the API server. Both refuse a Secret
+whose name is not the pool's `secretName`. The manifest is written back without its comments.
 
 ## Development
 

@@ -112,21 +112,18 @@ pub fn add(
         );
     }
     let mut edited = pool.clone();
-    edited.spec.clients.push(client);
+    edited.spec.clients.push(client.clone());
     edited
         .validate_cel()
         .map_err(|refused| anyhow!("pool {pool_name:?}: {refused}"))?;
     let text = match (&private_key, secret) {
-        (ClientPrivateKey::Known(_), Some(secret)) => {
-            let client = edited.spec.clients.last().expect("pushed above");
-            Some(client_config(
-                &edited,
-                secret,
-                client,
-                &private_key,
-                chosen,
-            )?)
-        }
+        (ClientPrivateKey::Known(_), Some(secret)) => Some(client_config(
+            &edited,
+            secret,
+            &client,
+            &private_key,
+            chosen,
+        )?),
         _ => None,
     };
     *pool = edited;
@@ -189,6 +186,13 @@ fn client_config(
     private_key: &ClientPrivateKey,
     chosen: Option<&str>,
 ) -> Result<String> {
+    let secret_name = secret.metadata.name.as_deref().unwrap_or_default();
+    anyhow::ensure!(
+        secret_name == pool.spec.secret_name,
+        "the Secret given is {secret_name:?}, and pool {:?} holds its key in {:?}: give that one",
+        pool_name(pool),
+        pool.spec.secret_name
+    );
     let identity = identity(secret)?;
     Ok(render_client_config(
         private_key,
@@ -430,6 +434,23 @@ mod tests {
         assert!(
             text.contains("Address = 203.0.113.29/32, 2001:db8::29/128\n"),
             "{text}"
+        );
+    }
+
+    // For `add`, the printed config is the only copy of the key it generates.
+    #[test]
+    fn the_secret_of_another_pool_is_refused_naming_both() {
+        let mut south = secret();
+        south.metadata.name = Some("south".to_owned());
+        let mut pool = pool();
+        says(
+            &add(&mut pool, new_client("tablet", None), Some(&south), None).unwrap_err(),
+            &["south", "north"],
+        );
+        assert_eq!(pool, self::pool());
+        says(
+            &config(&pool, &south, "phone", None, None).unwrap_err(),
+            &["south", "north"],
         );
     }
 
