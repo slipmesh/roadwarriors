@@ -93,9 +93,11 @@ cargo build --release --bin rw
   the pool's `secretName`, its key generated.
 - `rw secret --pool <file> <secret>`, `-` reading stdin, prints that Secret with each
   `--set <key>=<value>` applied: `awg.obfuscation.<field>=<value>` sets a field, an empty value
-  removes it, and `awg.private_key=new` generates a new key, the only value it takes. Every other
-  key is kept, the result is read back as above before it is printed, and every key is written
-  under `stringData`. A new Secret with obfuscation needs the sliplib release that mints one.
+  removes it, and `awg.private_key=new` generates a new key, the only value it takes;
+  `awg.obfuscation.header_protection_key`, the one secret among the fields, takes `new` the same
+  way, or an empty value. Every other key is kept, the result is read back as above before it is
+  printed, and every key is written under `stringData`. A new Secret with obfuscation needs the
+  sliplib release that mints one.
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
 print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a

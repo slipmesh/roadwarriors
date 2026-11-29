@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 pub const NAMESPACE: &str = "slipmesh";
 pub const PRIVATE_KEY: &str = "awg.private_key";
 pub const OBFUSCATION: &str = "awg.obfuscation.";
+/// The one secret among the obfuscation fields: like the private key, it is generated, since a key
+/// given on the command line stays in shell history and the process list.
+const HEADER_PROTECTION_KEY: &str = "awg.obfuscation.header_protection_key";
 
 /// What a pool's Secret holds.
 #[derive(Debug, PartialEq)]
@@ -115,12 +118,13 @@ pub fn edit(secret: Secret, sets: &[String]) -> Result<Secret> {
         let (key, value) = set
             .split_once('=')
             .with_context(|| format!("--set {set}: give it as <key>=<value>"))?;
-        if key == PRIVATE_KEY {
+        if key == PRIVATE_KEY || (key == HEADER_PROTECTION_KEY && !value.is_empty()) {
             anyhow::ensure!(
                 value == "new",
-                "--set {PRIVATE_KEY} takes only `new`, which generates a key: one given on the \
-                 command line stays in shell history and the process list"
+                "--set {key} takes only `new`, which generates a key: one given on the command \
+                 line stays in shell history and the process list"
             );
+            // 32 random bytes in base64, which a header protection key is too.
             entries.insert(key.to_owned(), PrivateKey::generate().expose().to_owned());
         } else if key.starts_with(OBFUSCATION) {
             if value.is_empty() {
@@ -304,6 +308,32 @@ mod tests {
             &edit(example(), &[format!("{PRIVATE_KEY}={}", given.expose())]).unwrap_err(),
             &[PRIVATE_KEY, "new"],
         );
+    }
+
+    #[test]
+    fn an_edit_generates_a_header_protection_key_and_takes_none_from_the_command_line() {
+        let key = "awg.obfuscation.header_protection_key";
+        // The module wants each of s1..s4 to hold the key's nonce.
+        let nonces = [
+            "awg.obfuscation.s3=12".to_owned(),
+            "awg.obfuscation.s4=12".to_owned(),
+        ];
+        let with = |value: &str| {
+            let mut sets = nonces.to_vec();
+            sets.push(format!("{key}={value}"));
+            edit(example(), &sets)
+        };
+        let generated = with("new").unwrap();
+        let first = read(&generated).unwrap().obfuscation.header_protection_key;
+        let second = read(&with("new").unwrap())
+            .unwrap()
+            .obfuscation
+            .header_protection_key;
+        assert!(first.is_some() && first != second, "{first:?}");
+        assert!(!string_data(&edit(generated, &[format!("{key}=")]).unwrap()).contains_key(key));
+
+        let given = PrivateKey::generate();
+        says(&with(given.expose()).unwrap_err(), &[key, "new"]);
     }
 
     #[test]
