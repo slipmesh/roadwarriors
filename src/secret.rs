@@ -3,6 +3,7 @@
 
 use crate::crd::RoadwarriorPool;
 use anyhow::{Context, Result, bail};
+use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use sliplib_config::Obfuscation;
@@ -58,6 +59,10 @@ pub fn read(secret: &Secret) -> Result<PoolSecret> {
         // A string as its YAML scalar, for the field's own type to take.
         let value: Value =
             sliplib_yaml::from_str(value).with_context(|| format!("Secret {name:?}: {key}"))?;
+        // Read as unset, it would hide a value lost on the way.
+        if value.is_null() {
+            bail!("Secret {name:?}: {key} is empty: give it a value, or remove the key");
+        }
         let one = Mapping::from_iter([(Value::String(field.to_owned()), value.clone())]);
         sliplib_yaml::strict::<Obfuscation, _>(Value::Mapping(one))
             .with_context(|| format!("Secret {name:?}: {key}"))?;
@@ -98,20 +103,26 @@ pub fn plain(name: &str) -> Secret {
             ..ObjectMeta::default()
         },
         type_: Some("Opaque".to_owned()),
-        string_data: Some(
-            [(
-                PRIVATE_KEY.to_owned(),
-                PrivateKey::generate().expose().to_owned(),
-            )]
-            .into(),
-        ),
+        data: Some(data(BTreeMap::from([(
+            PRIVATE_KEY.to_owned(),
+            PrivateKey::generate().expose().to_owned(),
+        )]))),
         ..Secret::default()
     }
 }
 
+/// Every key under `data`: with client-side apply, Argo CD's default, a key removed from the
+/// write-only `stringData` stays in the stored `data`, so a removal would never reach the cluster.
+fn data(entries: BTreeMap<String, String>) -> BTreeMap<String, ByteString> {
+    entries
+        .into_iter()
+        .map(|(key, value)| (key, ByteString(value.into_bytes())))
+        .collect()
+}
+
 /// `secret` with each `<key>=<value>` of `sets` applied, every other key kept, read back before it
-/// is returned. `awg.private_key=new` generates a key; an empty value removes the key. Every key
-/// is written under `stringData`.
+/// is returned. `awg.private_key=new` generates a key; an empty value removes the key, which the
+/// Secret must hold. Every key is written under `data`.
 pub fn edit(secret: Secret, sets: &[String]) -> Result<Secret> {
     let mut entries = entries(&secret)?;
     for set in sets {
@@ -128,7 +139,10 @@ pub fn edit(secret: Secret, sets: &[String]) -> Result<Secret> {
             entries.insert(key.to_owned(), PrivateKey::generate().expose().to_owned());
         } else if key.starts_with(OBFUSCATION) {
             if value.is_empty() {
-                entries.remove(key);
+                let name = secret.metadata.name.as_deref().unwrap_or_default();
+                entries
+                    .remove(key)
+                    .with_context(|| format!("--set {key}=: the Secret {name:?} holds no {key}"))?;
             } else {
                 entries.insert(key.to_owned(), value.to_owned());
             }
@@ -139,8 +153,8 @@ pub fn edit(secret: Secret, sets: &[String]) -> Result<Secret> {
         }
     }
     let edited = Secret {
-        data: None,
-        string_data: Some(entries),
+        data: Some(data(entries)),
+        string_data: None,
         ..secret
     };
     read(&edited)?;
@@ -248,6 +262,22 @@ mod tests {
                 ],
                 vec!["north", "awg.obfuscation.jc"],
             ),
+            // Read as unset, it would hide a value lost on the way.
+            (
+                vec![(PRIVATE_KEY, refused.as_str()), ("awg.obfuscation.jc", "")],
+                vec!["north", "awg.obfuscation.jc", "empty"],
+            ),
+            (
+                vec![(PRIVATE_KEY, refused.as_str()), ("awg.obfuscation.jc", "~")],
+                vec!["north", "awg.obfuscation.jc", "empty"],
+            ),
+            (
+                vec![
+                    (PRIVATE_KEY, refused.as_str()),
+                    ("awg.obfuscation.jc", "null"),
+                ],
+                vec!["north", "awg.obfuscation.jc", "empty"],
+            ),
             // What the module refuses: a header protection key without the nonce in s3 and s4.
             (
                 vec![
@@ -267,14 +297,23 @@ mod tests {
         assert_eq!(secret.metadata.name.as_deref(), Some("north"));
         assert_eq!(secret.metadata.namespace.as_deref(), Some(NAMESPACE));
         assert_eq!(secret.type_.as_deref(), Some("Opaque"));
-        let keys: Vec<&String> = secret.string_data.as_ref().unwrap().keys().collect();
-        assert_eq!(keys, [PRIVATE_KEY]);
+        let written = written(&secret);
+        assert_eq!(written.keys().collect::<Vec<_>>(), [PRIVATE_KEY]);
         assert_eq!(read(&secret).unwrap().obfuscation, Obfuscation::default());
         assert_ne!(read(&plain("north")).unwrap(), read(&secret).unwrap());
     }
 
     fn string_data(secret: &Secret) -> &BTreeMap<String, String> {
         secret.string_data.as_ref().unwrap()
+    }
+
+    /// What `rw` writes: every key under `data`, none under `stringData`.
+    fn written(secret: &Secret) -> BTreeMap<String, String> {
+        assert!(secret.string_data.is_none(), "{secret:?}");
+        let data = secret.data.as_ref().unwrap();
+        data.iter()
+            .map(|(key, value)| (key.clone(), String::from_utf8(value.0.clone()).unwrap()))
+            .collect()
     }
 
     #[test]
@@ -290,9 +329,8 @@ mod tests {
         let mut expected = string_data(&example()).clone();
         expected.insert("awg.obfuscation.h1".to_owned(), "6000-6099".to_owned());
         expected.remove("awg.obfuscation.jc");
-        assert_eq!(string_data(&edited), &expected);
+        assert_eq!(written(&edited), expected);
         assert_eq!(edited.metadata, example().metadata);
-        assert!(edited.data.is_none());
     }
 
     #[test]
@@ -330,7 +368,7 @@ mod tests {
             .obfuscation
             .header_protection_key;
         assert!(first.is_some() && first != second, "{first:?}");
-        assert!(!string_data(&edit(generated, &[format!("{key}=")]).unwrap()).contains_key(key));
+        assert!(!written(&edit(generated, &[format!("{key}=")]).unwrap()).contains_key(key));
 
         let given = PrivateKey::generate();
         says(&with(given.expose()).unwrap_err(), &[key, "new"]);
@@ -343,29 +381,20 @@ mod tests {
             ("awg.obfuscation.jc2=4", "jc2"),
             ("awg.port=51820", "awg.port"),
             ("awg.obfuscation.jc", "="),
+            // A typo would otherwise remove nothing and succeed.
+            ("awg.obfuscation.s3=", "holds no awg.obfuscation.s3"),
         ] {
             says(&edit(example(), &[set.to_owned()]).unwrap_err(), &[named]);
         }
     }
 
-    // The API server's form of a Secret applied with `stringData`: the edit writes it back so.
+    // With client-side apply, Argo CD's default, a key removed from the write-only `stringData`
+    // stays in the stored `data`: a removal reaches the cluster only through `data`.
     #[test]
-    fn an_edit_of_a_secret_held_as_data_writes_string_data() {
-        let mut secret = example();
-        let data = secret.string_data.take().unwrap();
-        secret.data = Some(
-            data.iter()
-                .map(|(name, value)| {
-                    (
-                        name.clone(),
-                        k8s_openapi::ByteString(value.clone().into_bytes()),
-                    )
-                })
-                .collect(),
-        );
-        let edited = edit(secret, &["awg.obfuscation.jc=5".to_owned()]).unwrap();
-        assert!(edited.data.is_none());
-        assert_eq!(string_data(&edited)["awg.obfuscation.jc"], "5");
-        assert_eq!(string_data(&edited).len(), data.len());
+    fn an_edit_writes_every_key_under_data() {
+        let edited = edit(example(), &["awg.obfuscation.jc=5".to_owned()]).unwrap();
+        let written = written(&edited);
+        assert_eq!(written["awg.obfuscation.jc"], "5");
+        assert_eq!(written.len(), string_data(&example()).len());
     }
 }

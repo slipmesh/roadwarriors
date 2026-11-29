@@ -48,8 +48,9 @@ The pool's Secret is an `Opaque` one in the namespace `slipmesh`. `awg.private_k
 private key in base64, and each `awg.obfuscation.<field>` one field of the AmneziaWG obfuscation,
 named as sliplib's `Obfuscation` names it and read as the YAML scalar its string holds: `"4"` a
 number, `5000-5099` a range. A pool of plain WireGuard holds the key alone. Any other key is
-refused, and so is an obfuscation the kernel module would refuse.
-[`docs/example/secret.yaml`](docs/example/secret.yaml) is one.
+refused, and so are an empty or null value and an obfuscation the kernel module would refuse. A key
+is read from `stringData`, else from `data`. [`docs/example/secret.yaml`](docs/example/secret.yaml)
+is one, written under `stringData` to be read; `rw` writes `data`.
 
 ### `RoadwarriorGroup`
 
@@ -70,9 +71,10 @@ not held to them.
 
 ## The client tool
 
-`rw` edits a pool's manifest and prints the config a client imports. It reads the pool's Secret
-manifest decrypted, from a file or, as `-`, from stdin, so `sops -d secret.yaml | rw … --secret -`
-works. It runs wherever the manifests are, Windows among them:
+`rw` edits a pool's manifest, prints the config a client imports, and prints or edits the pool's
+Secret. It reads the pool's Secret manifest decrypted, from a file or, as `-`, from stdin, so
+`sops -d secret.yaml | rw … --secret -` works. It runs wherever the manifests are, Windows among
+them:
 
 ```bash
 cargo build --release --bin rw
@@ -96,8 +98,10 @@ cargo build --release --bin rw
   removes it, and `awg.private_key=new` generates a new key, the only value it takes;
   `awg.obfuscation.header_protection_key`, the one secret among the fields, takes `new` the same
   way, or an empty value. Every other key is kept, the result is read back as above before it is
-  printed, and every key is written under `stringData`. A new Secret with obfuscation needs the
-  sliplib release that mints one.
+  printed, and every key is written base64 under `data`: with client-side apply, Argo CD's
+  default, a key removed from the write-only `stringData` would stay in the cluster. A removal
+  names a key the Secret holds. A new Secret with obfuscation needs the sliplib release that mints
+  one.
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
 print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a

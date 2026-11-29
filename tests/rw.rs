@@ -182,10 +182,18 @@ fn a_pool_secret_is_made_plain_and_then_edited_through_stdin() {
     let pool = dir.path().join("pool.yaml");
     std::fs::copy("docs/example/pool.yaml", &pool).unwrap();
     let pool_arg = pool.to_str().unwrap();
+    // A manifest kubectl applies, every key under `data`.
     let keys = |text: &str| -> std::collections::BTreeMap<String, String> {
+        assert!(text.starts_with("apiVersion: v1\nkind: Secret\n"), "{text}");
         let secret: k8s_openapi::api::core::v1::Secret = sliplib_yaml::from_str(text).unwrap();
         assert_eq!(secret.metadata.name.as_deref(), Some("north"), "{text}");
-        secret.string_data.unwrap()
+        assert!(secret.string_data.is_none(), "{text}");
+        secret
+            .data
+            .unwrap()
+            .into_iter()
+            .map(|(key, value)| (key, String::from_utf8(value.0).unwrap()))
+            .collect()
     };
 
     let made =
@@ -237,11 +245,35 @@ fn a_pool_secret_is_made_plain_and_then_edited_through_stdin() {
             .contains("Jc = 4\n")
     );
 
+    let south = run(
+        &["secret", "--pool", pool_arg, "-"],
+        &edited.replace("name: north", "name: south"),
+    );
+    assert!(!south.status.success(), "{south:?}");
+    assert!(
+        String::from_utf8_lossy(&south.stderr).contains("south"),
+        "{south:?}"
+    );
+
     // Random obfuscation waits for the sliplib that mints one.
     let unmade = run(&["secret", "--pool", pool_arg], "");
     assert!(!unmade.status.success(), "{unmade:?}");
     assert!(
         String::from_utf8_lossy(&unmade.stderr).contains("--plain"),
         "{unmade:?}"
+    );
+}
+
+#[test]
+fn a_secret_is_not_made_for_a_pool_the_crd_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = dir.path().join("pool.yaml");
+    let example = std::fs::read_to_string("docs/example/pool.yaml").unwrap();
+    std::fs::write(&pool, example.replace("203.0.113.6/32", "203.0.113.6/28")).unwrap();
+    let refused = run(&["secret", "--pool", pool.to_str().unwrap(), "--plain"], "");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("allowedIPs"),
+        "{refused:?}"
     );
 }

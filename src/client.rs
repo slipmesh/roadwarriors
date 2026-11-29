@@ -70,9 +70,7 @@ pub fn add(
     }
     let mut edited = pool.clone();
     edited.spec.clients.push(client.clone());
-    edited
-        .validate_cel()
-        .map_err(|refused| anyhow!("pool {pool_name:?}: {refused}"))?;
+    valid(&edited)?;
     let text = match (&private_key, secret) {
         (ClientPrivateKey::Known(_), Some(secret)) => Some(client_config(
             &edited,
@@ -101,8 +99,7 @@ pub fn config(
     private_key: Option<&PrivateKey>,
     chosen: Option<&str>,
 ) -> Result<String> {
-    pool.validate_cel()
-        .map_err(|refused| anyhow!("pool {:?}: {refused}", pool_name(pool)))?;
+    valid(pool)?;
     let client = &pool.spec.clients[position(pool, name)?];
     let private_key = match private_key {
         Some(given) => {
@@ -130,6 +127,12 @@ fn position(pool: &RoadwarriorPool, name: &str) -> Result<usize> {
                 names.join(", ")
             )
         })
+}
+
+/// Refuses a pool by the CRD's CEL rules; a manifest `rw` is pointed at need not have been applied.
+pub fn valid(pool: &RoadwarriorPool) -> Result<()> {
+    pool.validate_cel()
+        .map_err(|refused| anyhow!("pool {:?}: {refused}", pool_name(pool)))
 }
 
 fn pool_name(pool: &RoadwarriorPool) -> &str {

@@ -1,4 +1,5 @@
-//! The client tool: adds and removes a pool's clients in its manifest, and prints a client's config.
+//! The client tool: adds and removes a pool's clients in its manifest, prints a client's config, and
+//! prints or edits the pool's Secret.
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -54,7 +55,8 @@ enum Command {
         #[arg(long, conflicts_with_all = ["secret", "set"])]
         plain: bool,
         /// `<key>=<value>`, repeatable: `awg.obfuscation.<field>=<value>` sets a field and an empty
-        /// value removes it; `awg.private_key=new` generates a key.
+        /// value removes it. `awg.private_key` takes only `new`, which generates a key, and
+        /// `awg.obfuscation.header_protection_key` only `new` or an empty value.
         #[arg(long, requires = "secret")]
         set: Vec<String>,
         /// The pool's Secret manifest, decrypted; `-` reads it from stdin.
@@ -136,6 +138,7 @@ fn main() -> Result<()> {
             secret,
         } => {
             let pool = read_pool(&path)?;
+            client::valid(&pool)?;
             let printed = match (plain, secret) {
                 (true, _) => roadwarriors::secret::plain(&pool.spec.secret_name),
                 (false, Some(input)) => {
