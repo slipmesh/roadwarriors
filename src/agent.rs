@@ -210,7 +210,7 @@ fn keep_routes(routing: Routing) -> Result<JoinHandle<()>> {
             peers: peers.into_iter().collect(),
         })
         .collect();
-    // Read by the metrics endpoint; the loop ignores a receiver gone.
+    // Nothing reads the verdict; the loop ignores a receiver gone.
     let (verdict, _) = watch::channel(handshake::ReconcileSnapshot::default());
     Ok(tokio::spawn(async move {
         handshake::run(rt, awg, tracked, routing.protocol, verdict).await;
