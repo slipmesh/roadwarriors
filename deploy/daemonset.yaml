@@ -97,14 +97,22 @@ spec:
               add: [NET_ADMIN]
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
-          args: ["run", "--interface-prefix=rw-"]
+          # The node's InternalIP, never every address: on an exit node another one is public.
+          args: ["run", "--interface-prefix=rw-", "--metrics=$(HOST_IP):9479"]
           env:
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            - name: HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
             - name: RUST_LOG
               value: info
+          ports:
+            - name: metrics
+              containerPort: 9479
           resources:
             requests:
               cpu: 10m

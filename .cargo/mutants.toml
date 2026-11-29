@@ -1,10 +1,13 @@
 # What talks to the API server and the kernel's netlink, which no test here stands in for: the
-# watches, the pass that converges, deletes and reports, and the restart of the routes loop on a
-# change. A run on a node covers them.
+# watches, the pass that converges, deletes and reports, the restart of the routes loop on a change,
+# and the scrape's dump and its endpoint. A run on a node covers them.
 exclude_re = [
   "replace run -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
   "delete ! in run",
   "replace != with == in run",
   "Pass<'_>::run",
   "Pass<'_>::report",
+  "replace dump -> Result<Dumps>",
+  "replace serve with \\(\\)",
+  "in serve$",
 ]

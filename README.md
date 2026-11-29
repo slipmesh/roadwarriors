@@ -60,8 +60,9 @@ kubectl apply -f deploy/pool-crd.yaml -f deploy/group-crd.yaml -f deploy/namespa
 kubectl apply -f deploy/daemonset.yaml
 ```
 
-[`deploy/daemonset.yaml`](deploy/daemonset.yaml) runs `roadwarriors run --interface-prefix=rw-` on
-every node, in `slipmesh`, with its RBAC. On each change to a pool, a Secret in `slipmesh`, its
+[`deploy/daemonset.yaml`](deploy/daemonset.yaml) runs
+`roadwarriors run --interface-prefix=rw- --metrics=<address:port>` on every node, in `slipmesh`, with
+its RBAC. On each change to a pool, a Secret in `slipmesh`, its
 node or a ServiceCIDR, the agent:
 
 - runs each pool that names the node as an AmneziaWG interface named `rw-<pool>`, with its key,
@@ -75,6 +76,13 @@ node or a ServiceCIDR, the agent:
 
 It does nothing until the node carries the annotation `slipmesh.net/interface_prefix.mesh`. A kernel
 error ends it, and the kubelet restarts it.
+
+`--metrics` is where `/metrics` is served; the DaemonSet gives `status.hostIP` and port 9479. Each
+scrape reads the running pools' interfaces, and each client has
+`slipmesh_roadwarriors_receive_bytes_total{pool,client}` and
+`slipmesh_roadwarriors_transmit_bytes_total{pool,client}`, and, once it has handshaken,
+`slipmesh_roadwarriors_last_handshake_timestamp_seconds{pool,client}`. A scrape that cannot read an
+interface fails.
 
 ## The client tool
 

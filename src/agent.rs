@@ -4,6 +4,7 @@
 
 use crate::check::{self, NodeNetworks};
 use crate::crd::RoadwarriorPool;
+use crate::metrics;
 use crate::plan::{self, Outcome};
 use crate::secret;
 use anyhow::{Context, Result};
@@ -237,12 +238,14 @@ fn field_manager(node: &str) -> PatchParams {
 }
 
 /// Watches every pool, the Secrets of the pools' namespace, this node and every ServiceCIDR until
-/// `shutdown`, and runs a pass on each change once each has been listed. A kernel error ends it.
+/// `shutdown`, and runs a pass on each change once each has been listed, each pass's running
+/// clients sent to `clients`. A kernel error ends it.
 pub async fn run(
     agent: Agent,
     shutdown: Shutdown,
     timeouts: &ApiTimeouts,
     prefix: &str,
+    clients: &watch::Sender<metrics::Clients>,
 ) -> Result<()> {
     let pools: Api<RoadwarriorPool> = Api::all(agent.client.clone());
     let config = watcher::Config::default().timeout(timeouts.watch_secs);
@@ -301,6 +304,7 @@ pub async fn run(
             pools: &pools,
             node_name: &agent.node,
             prefix,
+            clients,
         };
         let wanted = pass
             .run(
@@ -363,6 +367,7 @@ struct Pass<'a> {
     pools: &'a Api<RoadwarriorPool>,
     node_name: &'a str,
     prefix: &'a str,
+    clients: &'a watch::Sender<metrics::Clients>,
 }
 
 impl Pass<'_> {
@@ -411,6 +416,7 @@ impl Pass<'_> {
                     .with_context(|| format!("pool {}: interface {}", planned.pool, entry.name))?;
             }
         }
+        self.clients.send_replace(metrics::clients(&planned));
         self.report(pools, &planned, applied).await;
         let protocol = match route_protocol(node) {
             Ok(Some(protocol)) => protocol,
