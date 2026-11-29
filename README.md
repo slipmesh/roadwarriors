@@ -4,6 +4,67 @@ The road warrior agent of [slipmesh](https://github.com/slipmesh): a DaemonSet t
 `RoadwarriorPool` on the nodes it names, as an AmneziaWG interface with its clients, their routes
 and their ACL.
 
+## The resources
+
+Both are `slipmesh.net/v1alpha1` and cluster-scoped. [`deploy/pool-crd.yaml`](deploy/pool-crd.yaml)
+and [`deploy/group-crd.yaml`](deploy/group-crd.yaml) are their CRDs, as `roadwarriors crd pool` and
+`roadwarriors crd group` print them; a test fails when a file and the types differ, so after a
+change to the types, write them again:
+
+```bash
+cargo run -- crd pool > deploy/pool-crd.yaml
+cargo run -- crd group > deploy/group-crd.yaml
+```
+
+The API server refuses what breaks a rule below. Every list and string is bounded, which it needs
+to size the rules' cost; CI applies both CRDs and the examples to a throwaway cluster, since no
+local evaluator sizes them.
+
+### `RoadwarriorPool`
+
+One per pool; the agent names the pool's interface after it, behind its own prefix.
+[`docs/example/pool.yaml`](docs/example/pool.yaml) has every field:
+
+- `nodes`: the nodes that run the pool, by `Node` name, at least one;
+- `port`: the UDP port it listens on;
+- `address`: the node's IPv4 address in the pool, with the pool's prefix length, and `address6`
+  the same for IPv6, which may be left out;
+- `endpoint`: the host or address client configs dial, at `port`;
+- `dns`: the `DNS =` of client configs, addresses; left out, configs carry none;
+- `secretName`: the pool's Secret, below;
+- `clients`, at most 256, each with:
+  - `publicKey`: its WireGuard public key, unique in the pool;
+  - `name`: unique in the pool;
+  - `allowedIPs`: its addresses, at least one, each a network with no host bits set and not `/0`;
+  - `groups`: the `RoadwarriorGroup`s it is held to, in the order they are tried, at least one,
+    none twice.
+
+`status.nodes` holds one entry per node, which that node writes: `observedGeneration`, the
+`interface`, left out when its name would not fit the kernel's 15 bytes, the count of `clients`
+configured on it, and the `Ready` condition. The condition's reason is one of `Configured`,
+`Overlap`, `SecretUnreadable`, `GroupMissing`, `ClientsOverlap`, `KernelRefused` and `NameTooLong`.
+
+The pool's Secret is an `Opaque` one in the namespace `slipmesh`, with `privateKey`, the pool's
+private key in base64, and `obfuscation`, the AmneziaWG obfuscation as YAML, left out for plain
+WireGuard; [`docs/example/secret.yaml`](docs/example/secret.yaml) is one.
+
+### `RoadwarriorGroup`
+
+[`docs/example/group.yaml`](docs/example/group.yaml) holds a group with each kind of rule, and `all`, which
+restricts nothing. `rules` is
+ordered, at least one, each with:
+
+- `action`: `allow` or `deny`;
+- one destination: `prefix`, a network, or `group`, the `allowedIPs` of that group's clients in
+  every pool;
+- `protocol`: `tcp`, `udp`, `icmp` or `icmpv6`; left out, any;
+- `ports`: each a port or `<first>-<last>`, with no leading zero, only with `tcp` or `udp`; left
+  out, every port.
+
+What a client starts is held to its groups' rules in its order, a group's rules in theirs, and the
+first match decides; no match is a deny. Replies, and connections from elsewhere to the client, are
+not held to them.
+
 ## Development
 
 ```bash
@@ -26,7 +87,7 @@ carries, rendered through [`about.hbs`](about.hbs). Code style:
    since the last tag. It opens `chore: release vX.Y.Z`, which bumps `Cargo.toml` and
    `Cargo.lock` and regenerates `CHANGELOG.md`.
 2. Merging that pull request builds `ghcr.io/slipmesh/roadwarriors:sha-<commit>`, tags it `vX.Y.Z`, tags
-   the commit and creates a GitHub Release with no assets.
+   the commit and creates a GitHub Release with both CRDs attached.
 
 Every other push and pull request only checks; a pull request also builds the image and pushes
 nothing.

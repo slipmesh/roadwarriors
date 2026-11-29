@@ -1,0 +1,211 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: roadwarriorpools.slipmesh.net
+spec:
+  group: slipmesh.net
+  names:
+    kind: RoadwarriorPool
+    plural: roadwarriorpools
+    singular: roadwarriorpool
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.nodes
+      name: Nodes
+      type: string
+    - jsonPath: .spec.port
+      name: Port
+      type: integer
+    - jsonPath: .spec.address
+      name: Address
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: One AmneziaWG interface on the nodes it names, and the clients that dial it
+        properties:
+          spec:
+            description: 'Read strictly: a new field reaches the agents before any CR carries it.'
+            properties:
+              address:
+                description: The node's IPv4 address in the pool, with the pool's prefix length.
+                maxLength: 49
+                type: string
+              address6:
+                description: The node's IPv6 address in the pool, with the pool's prefix length.
+                maxLength: 49
+                type: string
+              clients:
+                items:
+                  properties:
+                    allowedIPs:
+                      description: 'The client''s addresses: what it may send from, and what is routed to it.'
+                      items:
+                        maxLength: 49
+                        type: string
+                      maxItems: 16
+                      type: array
+                    groups:
+                      description: The `RoadwarriorGroup`s whose rules the client is held to, tried in this order.
+                      items:
+                        maxLength: 253
+                        type: string
+                      maxItems: 16
+                      type: array
+                    name:
+                      maxLength: 63
+                      type: string
+                    publicKey:
+                      description: The client's WireGuard public key, base64.
+                      maxLength: 44
+                      type: string
+                  required:
+                  - allowedIPs
+                  - groups
+                  - name
+                  - publicKey
+                  type: object
+                  x-kubernetes-validations:
+                  - rule: self.publicKey.matches('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')
+                  - rule: size(self.name) > 0
+                  - rule: size(self.allowedIPs) > 0 && self.allowedIPs.all(p, isCIDR(p) && cidr(p).prefixLength() > 0 && cidr(p) == cidr(p).masked())
+                  - rule: size(self.groups) > 0 && self.groups.all(g, size(g) > 0 && self.groups.exists_one(h, h == g))
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - publicKey
+                x-kubernetes-list-type: map
+              dns:
+                description: The `DNS =` of client configs; none when left out.
+                items:
+                  maxLength: 45
+                  type: string
+                maxItems: 8
+                type: array
+              endpoint:
+                description: The host or address client configs dial, at `port`.
+                maxLength: 253
+                type: string
+              nodes:
+                description: |-
+                  The nodes that run the pool, by their Kubernetes `Node` names, each on an interface of its
+                  own under the same address.
+                items:
+                  maxLength: 253
+                  type: string
+                maxItems: 100
+                type: array
+                x-kubernetes-list-type: set
+              port:
+                description: The UDP port the interface listens on.
+                format: uint16
+                maximum: 65535.0
+                minimum: 0.0
+                type: integer
+              secretName:
+                description: |-
+                  The Secret in the agent's namespace that holds the pool's private key and, unless the pool is
+                  plain WireGuard, its obfuscation.
+                maxLength: 253
+                type: string
+            required:
+            - address
+            - endpoint
+            - nodes
+            - port
+            - secretName
+            type: object
+            x-kubernetes-validations:
+            - rule: size(self.nodes) > 0
+            - rule: self.port >= 1
+            - rule: isCIDR(self.address) && cidr(self.address).ip().family() == 4
+            - rule: '!has(self.address6) || (isCIDR(self.address6) && cidr(self.address6).ip().family() == 6)'
+            - rule: size(self.endpoint) > 0
+            - rule: size(self.secretName) > 0
+            - rule: '!has(self.dns) || (size(self.dns) > 0 && self.dns.all(d, isIP(d)))'
+            - rule: '!has(self.clients) || self.clients.all(c, self.clients.exists_one(d, d.name == c.name))'
+          status:
+            description: Each node's account, written by that node alone through server-side apply.
+            nullable: true
+            properties:
+              nodes:
+                default: []
+                items:
+                  properties:
+                    clients:
+                      description: The clients configured on it.
+                      format: uint32
+                      minimum: 0.0
+                      type: integer
+                    conditions:
+                      default: []
+                      items:
+                        description: Condition contains details for one aspect of the current state of this API Resource.
+                        properties:
+                          lastTransitionTime:
+                            description: lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                            format: date-time
+                            type: string
+                          message:
+                            description: message is a human readable message indicating details about the transition. This may be an empty string.
+                            type: string
+                          observedGeneration:
+                            description: observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.
+                            format: int64
+                            type: integer
+                          reason:
+                            description: reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.
+                            type: string
+                          status:
+                            description: status of the condition, one of True, False, Unknown.
+                            type: string
+                          type:
+                            description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                            type: string
+                        required:
+                        - lastTransitionTime
+                        - message
+                        - reason
+                        - status
+                        - type
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - type
+                      x-kubernetes-list-type: map
+                    interface:
+                      description: |-
+                        The pool's interface on the node; left out when its name would not fit the kernel's 15
+                        bytes.
+                      maxLength: 15
+                      type: string
+                    node:
+                      maxLength: 253
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
+                  required:
+                  - clients
+                  - node
+                  - observedGeneration
+                  type: object
+                maxItems: 100
+                type: array
+                x-kubernetes-list-map-keys:
+                - node
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        title: RoadwarriorPool
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

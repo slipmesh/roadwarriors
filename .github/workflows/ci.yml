@@ -1,5 +1,5 @@
 # Pull requests and pushes run the checks; only a merged release PR is built, in its own run, and
-# released as an image.
+# released as the image, with both CRDs attached.
 name: CI
 
 on:
@@ -21,12 +21,31 @@ jobs:
   checks:
     uses: slipmesh/.github/.github/workflows/rust.yml@v4.0.2
 
+  # The API server's own checks of the CRDs, their rules' cost among them, which no local evaluator
+  # estimates, and the examples against them, the Secret's among them.
+  apiserver:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+
+      - name: apply
+        run: |
+          kubectl apply -f deploy/pool-crd.yaml -f deploy/group-crd.yaml
+          kubectl wait --for condition=established --timeout=60s crd/roadwarriorpools.slipmesh.net crd/roadwarriorgroups.slipmesh.net
+          kubectl apply --dry-run=server -f docs/example/pool.yaml -f docs/example/group.yaml
+          kubectl create namespace slipmesh
+          kubectl apply --dry-run=server -f docs/example/secret.yaml
+
   release-commit:
     if: github.event_name == 'push'
     uses: slipmesh/.github/.github/workflows/release-commit.yml@v4.0.2
 
   build:
-    needs: [release-commit, checks]
+    needs: [release-commit, checks, apiserver]
     if: needs.release-commit.outputs.version != ''
     uses: slipmesh/.github/.github/workflows/rust-build.yml@v4.0.2
     with:
@@ -77,3 +96,4 @@ jobs:
       tag: ${{ needs.release-commit.outputs.version }}
       latest: ${{ needs.release-commit.outputs.latest == 'true' }}
       prerelease: ${{ needs.release-commit.outputs.prerelease == 'true' }}
+      assets: deploy/pool-crd.yaml deploy/group-crd.yaml
