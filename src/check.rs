@@ -25,7 +25,7 @@ pub enum Held {
     InternalIp,
     PodCidr,
     ServiceCidr,
-    /// A network of this pool, or of another the node runs.
+    /// A network of another pool the node runs.
     Pool(String),
 }
 
@@ -49,6 +49,12 @@ pub enum Refusal {
         with: IpNet,
         client: Option<String>,
     },
+    /// A client address that spans its own pool's network `with`.
+    SpansPool {
+        client: String,
+        address: IpNet,
+        with: IpNet,
+    },
     NameTooLong {
         interface: String,
     },
@@ -65,7 +71,7 @@ impl Refusal {
     /// The reason of the pool's `Ready` condition.
     pub fn reason(&self) -> &'static str {
         match self {
-            Self::Overlap { .. } => "Overlap",
+            Self::Overlap { .. } | Self::SpansPool { .. } => "Overlap",
             Self::NameTooLong { .. } => "NameTooLong",
             Self::ClientsOverlap { .. } => "ClientsOverlap",
         }
@@ -93,6 +99,15 @@ impl fmt::Display for Refusal {
                 f,
                 "client {client}'s {address} overlaps {held} {with}: a route to it would take \
                  that traffic; give the client another"
+            ),
+            Self::SpansPool {
+                client,
+                address,
+                with,
+            } => write!(
+                f,
+                "client {client}'s {address} spans its pool's network {with}: its route would \
+                 replace the pool's own; give the client another"
             ),
             Self::NameTooLong { interface } => write!(
                 f,
@@ -187,10 +202,13 @@ fn clear(
             return refused(address, kind, *with, None);
         }
     }
-    let own_pool = Held::Pool(name(pool).to_owned());
     for (_, client, address) in allowed_ips(pool) {
-        if let Some(with) = own.iter().find(|with| address.contains(&with.trunc())) {
-            return refused(address, &own_pool, *with, Some(client));
+        if let Some(with) = own.iter().find(|with| address.contains(*with)) {
+            return Err(Refusal::SpansPool {
+                client: client.to_owned(),
+                address,
+                with: *with,
+            });
         }
         if let Some((kind, with)) = held.iter().find(|(_, with)| overlap(&address, with)) {
             return refused(address, kind, *with, Some(client));
@@ -377,24 +395,31 @@ mod tests {
     // delete it; a client inside its own pool's network is the common case.
     #[test]
     fn a_client_route_over_a_pools_network_is_refused() {
-        for (allowed_ip, pool_name, with) in [
-            ("203.0.113.0/27", "north", "203.0.113.1/27"),
-            ("203.0.113.0/24", "north", "203.0.113.1/27"),
-            ("2001:db8:0:1::/64", "north", "2001:db8:0:1::1/64"),
-            ("203.0.113.70/32", "south", "203.0.113.65/27"),
-            ("203.0.113.64/26", "south", "203.0.113.65/27"),
+        let spans = |address: &str, with: &str| Refusal::SpansPool {
+            client: "laptop".to_owned(),
+            address: net(address),
+            with: net(with),
+        };
+        let into_south = |address: &str| Refusal::Overlap {
+            address: net(address),
+            held: Held::Pool("south".to_owned()),
+            with: net("203.0.113.65/27"),
+            client: Some("laptop".to_owned()),
+        };
+        for (allowed_ip, refused) in [
+            ("203.0.113.0/27", spans("203.0.113.0/27", "203.0.113.1/27")),
+            ("203.0.113.0/24", spans("203.0.113.0/24", "203.0.113.1/27")),
+            (
+                "2001:db8:0:1::/64",
+                spans("2001:db8:0:1::/64", "2001:db8:0:1::1/64"),
+            ),
+            ("203.0.113.70/32", into_south("203.0.113.70/32")),
+            ("203.0.113.64/26", into_south("203.0.113.64/26")),
         ] {
             let north = pool("north", json!([client("laptop", &[allowed_ip])]));
-            assert_eq!(
-                check(&north, "rw-", &node(), &[&south()]),
-                Err(Refusal::Overlap {
-                    address: net(allowed_ip),
-                    held: Held::Pool(pool_name.to_owned()),
-                    with: net(with),
-                    client: Some("laptop".to_owned()),
-                }),
-                "{allowed_ip}"
-            );
+            let refusal = check(&north, "rw-", &node(), &[&south()]).unwrap_err();
+            assert_eq!(refusal, refused, "{allowed_ip}");
+            assert_eq!(refusal.reason(), "Overlap");
         }
     }
 
@@ -564,6 +589,11 @@ mod tests {
             with: net("203.0.113.65/27"),
             client: Some("laptop".to_owned()),
         };
+        let spans = Refusal::SpansPool {
+            client: "laptop".to_owned(),
+            address: net("203.0.113.0/24"),
+            with: net("203.0.113.1/27"),
+        };
         let client_overlap = Refusal::Overlap {
             address: net("198.18.0.0/15"),
             held: Held::ServiceCidr,
@@ -589,6 +619,7 @@ mod tests {
                 pools,
                 &["laptop", "203.0.113.64/26", "south", "203.0.113.65/27"][..],
             ),
+            (spans, &["laptop", "203.0.113.0/24", "203.0.113.1/27"][..]),
             (
                 client_overlap,
                 &["laptop", "198.18.0.0/15", "ServiceCIDR", "198.18.0.0/16"][..],
