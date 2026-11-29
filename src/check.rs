@@ -87,7 +87,8 @@ impl fmt::Display for Refusal {
             } => write!(
                 f,
                 "client {client}'s {allowed_ip} overlaps {other_allowed_ip} of client \
-                 {other_client} in pool {other_pool}: the ACL cannot tell them apart"
+                 {other_client} in pool {other_pool}: the ACL cannot tell them apart; give one of \
+                 them another address"
             ),
         }
     }
@@ -260,8 +261,13 @@ mod tests {
     #[test]
     fn a_pool_clear_of_the_node_and_the_other_pools_runs_on_its_interface() {
         let south = pool("south", json!([client("tablet", &["203.0.113.40/32"])]));
+        // A client may route a subnet behind it, outside its pool's network.
+        let north = pool(
+            "north",
+            json!([client("laptop", &["203.0.113.5/32", "192.0.2.128/25"])]),
+        );
         assert_eq!(
-            check(&north(), "rw-", &node(), &[&south]),
+            check(&north, "rw-", &node(), &[&south]),
             Ok("rw-north".to_owned())
         );
     }
