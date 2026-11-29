@@ -94,6 +94,27 @@ fn entries(secret: &Secret) -> Result<BTreeMap<String, String>> {
     Ok(entries)
 }
 
+/// A Secret named `name`, with a key and an obfuscation generated for it.
+pub fn obfuscated(name: &str) -> Result<Secret> {
+    let mut obfuscation = Obfuscation::default();
+    sliplib_mesh::mint::obfuscation(&mut obfuscation)
+        .with_context(|| format!("Secret {name:?}: its obfuscation"))?;
+    let mut secret = plain(name);
+    let data = secret.data.get_or_insert_default();
+    let fields = sliplib_yaml::to_value(&obfuscation)?;
+    for (field, value) in fields.as_mapping().into_iter().flatten() {
+        // The plain YAML scalar, which `read` parses back.
+        let text = sliplib_yaml::to_string(value)?.trim_end().to_owned();
+        let field = field.as_str().unwrap_or_default();
+        data.insert(
+            format!("{OBFUSCATION}{field}"),
+            ByteString(text.into_bytes()),
+        );
+    }
+    read(&secret)?;
+    Ok(secret)
+}
+
 /// A Secret named `name` for a pool of plain WireGuard, with a key generated for it.
 pub fn plain(name: &str) -> Secret {
     Secret {
@@ -289,6 +310,21 @@ mod tests {
         ] {
             says(&read(&holding(&keys)).unwrap_err(), &named);
         }
+    }
+
+    #[test]
+    fn a_new_secret_holds_every_obfuscation_field_the_module_has_ranges_for() {
+        let secret = obfuscated("north").unwrap();
+        assert_eq!(secret.metadata, plain("north").metadata);
+        let held = read(&secret).unwrap();
+        let o = &held.obfuscation;
+        assert!(
+            [o.jc, o.jmin, o.jmax, o.s1, o.s2]
+                .iter()
+                .all(Option::is_some)
+                && [o.h1, o.h2, o.h3, o.h4].iter().all(Option::is_some),
+            "{o:?}"
+        );
     }
 
     #[test]

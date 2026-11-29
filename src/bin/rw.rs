@@ -46,8 +46,8 @@ enum Command {
         #[arg(long)]
         name: String,
     },
-    /// Print the pool's Secret: a new one with --plain, or the one read from <SECRET> with each
-    /// --set applied.
+    /// Print the pool's Secret: a new one, its key and obfuscation generated, or without
+    /// obfuscation with --plain, or the one read from <SECRET> with each --set applied.
     Secret {
         #[arg(long)]
         pool: PathBuf,
@@ -146,10 +146,7 @@ fn main() -> Result<()> {
                     roadwarriors::secret::of(&pool, &held)?;
                     roadwarriors::secret::edit(held, &set)?
                 }
-                (false, None) => anyhow::bail!(
-                    "a new Secret with obfuscation needs the next sliplib release, which mints one: \
-                     give --plain for plain WireGuard, or the Secret to edit"
-                ),
+                (false, None) => roadwarriors::secret::obfuscated(&pool.spec.secret_name)?,
             };
             print!("{}", sliplib_yaml::to_string(&printed)?);
         }
