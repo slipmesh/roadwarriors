@@ -65,6 +65,35 @@ What a client starts is held to its groups' rules in its order, a group's rules 
 first match decides; no match is a deny. Replies, and connections from elsewhere to the client, are
 not held to them.
 
+## The client tool
+
+`rw` edits a pool's manifest and prints the config a client imports. It reads the pool's Secret
+manifest decrypted, from a file or, as `-`, from stdin, so `sops -d secret.yaml | rw … --secret -`
+works. It runs wherever the manifests are, Windows among them:
+
+```bash
+cargo build --release --bin rw
+```
+
+- `rw add --pool <file> --name <name> --allowed-ips <list> --groups <list>` adds a client: the
+  lists comma-separated, a bare address in `--allowed-ips` a host, the groups in the order they
+  are tried.
+  - With `--public-key <key>`, the client's own key, the manifest is all it changes.
+  - Without it, `rw` generates the client's key, and `--secret <file>` is needed: the config that
+    holds the key is printed once, and the key is kept nowhere else.
+- `rw remove --pool <file> --name <name>` removes a client.
+- `rw config --pool <file> --secret <file> --name <name>` prints a client's config, its private
+  key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin. No key goes on
+  the command line, where shell history and the process list keep it, and only one of the two
+  files can be stdin.
+
+`add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
+print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a
+scanner that refuses a dark terminal's; `add` takes them only for a key it generates, not with
+`--public-key`. Both refuse a pool by the CRD's CEL rules, and `add` a public key the pool already
+holds too; the lengths and counts the CRD bounds are left to the API server. Both refuse a Secret
+whose name is not the pool's `secretName`. The manifest is written back without its comments.
+
 ## Development
 
 ```bash

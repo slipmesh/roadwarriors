@@ -70,10 +70,12 @@ spec:
                   - publicKey
                   type: object
                   x-kubernetes-validations:
-                  - rule: self.publicKey.matches('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')
+                  - message: 'publicKey must be a WireGuard public key: 32 bytes in base64, 44 characters'
+                    rule: self.publicKey.matches('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')
                   - rule: size(self.name) > 0
                   - rule: size(self.allowedIPs) > 0 && self.allowedIPs.all(p, isCIDR(p) && cidr(p).prefixLength() > 0 && cidr(p) == cidr(p).masked())
-                  - rule: size(self.groups) > 0 && self.groups.all(g, size(g) > 0 && self.groups.exists_one(h, h == g))
+                  - message: groups needs at least one group, each named and none twice
+                    rule: size(self.groups) > 0 && self.groups.all(g, size(g) > 0 && self.groups.exists_one(h, h == g))
                 maxItems: 256
                 type: array
                 x-kubernetes-list-map-keys:
@@ -127,7 +129,8 @@ spec:
             - rule: size(self.endpoint) > 0
             - rule: size(self.secretName) > 0
             - rule: '!has(self.dns) || (size(self.dns) > 0 && self.dns.all(d, isIP(d)))'
-            - rule: '!has(self.clients) || self.clients.all(c, self.clients.exists_one(d, d.name == c.name))'
+            - message: every client of a pool needs a name no other client of it has
+              rule: '!has(self.clients) || self.clients.all(c, self.clients.exists_one(d, d.name == c.name))'
           status:
             description: Each node's account, written by that node alone through server-side apply.
             nullable: true

@@ -30,6 +30,8 @@ const MAX_IP: u32 = 45;
     version = "v1alpha1",
     kind = "RoadwarriorPool",
     plural = "roadwarriorpools",
+    cel,
+    derive = "PartialEq",
     status = "PoolStatus",
     printcolumn = r#"{"name": "Nodes", "type": "string", "jsonPath": ".spec.nodes"}"#,
     printcolumn = r#"{"name": "Port", "type": "integer", "jsonPath": ".spec.port"}"#,
@@ -46,7 +48,8 @@ const MAX_IP: u32 = 45;
 #[x_kube(validation = "size(self.secretName) > 0")]
 #[x_kube(validation = "!has(self.dns) || (size(self.dns) > 0 && self.dns.all(d, isIP(d)))")]
 #[x_kube(
-    validation = "!has(self.clients) || self.clients.all(c, self.clients.exists_one(d, d.name == c.name))"
+    validation = Rule::new("!has(self.clients) || self.clients.all(c, self.clients.exists_one(d, d.name == c.name))")
+        .message("every client of a pool needs a name no other client of it has")
 )]
 #[cfg_attr(test, x_kube(cel))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -83,13 +86,17 @@ pub struct PoolSpec {
 }
 
 #[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
-#[x_kube(validation = "self.publicKey.matches('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')")]
+#[x_kube(
+    validation = Rule::new("self.publicKey.matches('^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$')")
+        .message("publicKey must be a WireGuard public key: 32 bytes in base64, 44 characters")
+)]
 #[x_kube(validation = "size(self.name) > 0")]
 #[x_kube(
     validation = "size(self.allowedIPs) > 0 && self.allowedIPs.all(p, isCIDR(p) && cidr(p).prefixLength() > 0 && cidr(p) == cidr(p).masked())"
 )]
 #[x_kube(
-    validation = "size(self.groups) > 0 && self.groups.all(g, size(g) > 0 && self.groups.exists_one(h, h == g))"
+    validation = Rule::new("size(self.groups) > 0 && self.groups.all(g, size(g) > 0 && self.groups.exists_one(h, h == g))")
+        .message("groups needs at least one group, each named and none twice")
 )]
 #[cfg_attr(test, x_kube(cel))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
