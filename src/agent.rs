@@ -21,6 +21,7 @@ use sliplib_config::annotations::INTERFACE_PREFIX_MESH;
 use sliplib_kube::{Agent, ApiTimeouts};
 use sliplib_net::route::RtClient;
 use sliplib_runtime::Shutdown;
+use std::collections::HashMap;
 
 const API_VERSION: &str = "slipmesh.net/v1alpha1";
 const KIND: &str = "RoadwarriorPool";
@@ -78,21 +79,43 @@ pub fn facts(node: &Node, service_cidrs: &[ServiceCIDR]) -> Facts {
 
 /// The status patch of `pool` for `node`: its entry alone, under the node's field manager. The
 /// condition keeps the time of its last transition while its status and reason stay.
-pub fn status_patch(node: &str, pool: &RoadwarriorPool, outcome: &Outcome, now: &Time) -> Value {
+pub fn status_patch(
+    node: &str,
+    pool: &RoadwarriorPool,
+    outcome: &Outcome,
+    now: &Time,
+    applied: &mut Transitions,
+) -> Value {
     let (ready, reason, message, interface, clients) = match outcome {
         Outcome::Run(entry) => ("True", CONFIGURED, "", Some(&entry.name), entry.peers.len()),
         Outcome::Refused { reason, message } => ("False", *reason, message.as_str(), None, 0),
     };
-    let held = pool
-        .status
-        .iter()
-        .flat_map(|status| &status.nodes)
-        .find(|entry| entry.node == node)
-        .and_then(|entry| entry.conditions.iter().find(|c| c.type_ == READY));
-    let since = match held {
-        Some(held) if held.status == ready && held.reason == reason => &held.last_transition_time,
-        _ => now,
+    let name = pool.metadata.name.clone().unwrap_or_default();
+    let stored = || {
+        pool.status
+            .iter()
+            .flat_map(|status| &status.nodes)
+            .find(|entry| entry.node == node)
+            .and_then(|entry| entry.conditions.iter().find(|c| c.type_ == READY))
+            .map(|held| Applied {
+                status: held.status.clone(),
+                reason: held.reason.clone(),
+                since: held.last_transition_time.clone(),
+            })
     };
+    let held = applied.get(&name).cloned().or_else(stored);
+    let since = match held {
+        Some(held) if held.status == ready && held.reason == reason => held.since,
+        _ => now.clone(),
+    };
+    applied.insert(
+        name,
+        Applied {
+            status: ready.to_owned(),
+            reason: reason.to_owned(),
+            since: since.clone(),
+        },
+    );
     let mut entry = json!({
         "node": node,
         "observedGeneration": pool.metadata.generation.unwrap_or_default(),
@@ -113,6 +136,17 @@ pub fn status_patch(node: &str, pool: &RoadwarriorPool, outcome: &Outcome, now: 
         "kind": KIND,
         "status": {"nodes": [entry]},
     })
+}
+
+/// What this process last applied of each pool's `Ready` condition, by pool: the store lags its own
+/// writes, and a pass that read it alone could keep applying two transition times in turn.
+pub type Transitions = HashMap<String, Applied>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Applied {
+    status: String,
+    reason: String,
+    since: Time,
 }
 
 /// The patch that drops `node`'s entry from a pool that no longer names it.
@@ -162,6 +196,7 @@ pub async fn run(
     let mut awg = AwgClient::connect().context("failed to open the amneziawg netlink family")?;
     let mut listed = Listed::default();
     let mut node: Option<Node> = None;
+    let mut applied = Transitions::new();
     loop {
         tokio::select! {
             Some(event) = pool_events.next() => listed.pools |= done("RoadwarriorPool", event),
@@ -188,8 +223,16 @@ pub async fn run(
             node_name: &agent.node,
             prefix,
         };
-        pass.run(&rt, &mut awg, node, &pools_now, &secrets_now, &cidrs_now)
-            .await?;
+        pass.run(
+            &rt,
+            &mut awg,
+            &mut applied,
+            node,
+            &pools_now,
+            &secrets_now,
+            &cidrs_now,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -228,10 +271,12 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         &self,
         rt: &RtClient,
         awg: &mut AwgClient,
+        applied: &mut Transitions,
         node: &Node,
         pools: &[RoadwarriorPool],
         secrets: &[Secret],
@@ -239,7 +284,7 @@ impl Pass<'_> {
     ) -> Result<()> {
         let facts = facts(node, service_cidrs);
         let Some(mesh_prefix) = facts.mesh_prefix else {
-            tracing::warn!(
+            tracing::debug!(
                 annotation = INTERFACE_PREFIX_MESH,
                 "this node has no mesh prefix yet; nothing is touched"
             );
@@ -250,13 +295,7 @@ impl Pass<'_> {
             return Ok(());
         }
         let planned = plan::plan(pools, secrets, self.node_name, &facts.networks, self.prefix);
-        for planned in &planned {
-            if let Outcome::Run(entry) = &planned.outcome {
-                interface::ensure_interface(rt, awg, entry)
-                    .await
-                    .with_context(|| format!("pool {}: interface {}", planned.pool, entry.name))?;
-            }
-        }
+        // First, so that a pool renamed on its port finds the port free.
         let links = rt
             .list_links_by_kind("amneziawg")
             .await
@@ -270,16 +309,28 @@ impl Pass<'_> {
                 .await
                 .with_context(|| format!("failed to delete interface {name}"))?;
         }
-        self.report(pools, &planned).await;
+        for planned in &planned {
+            if let Outcome::Run(entry) = &planned.outcome {
+                interface::ensure_interface(rt, awg, entry)
+                    .await
+                    .with_context(|| format!("pool {}: interface {}", planned.pool, entry.name))?;
+            }
+        }
+        self.report(pools, &planned, applied).await;
         Ok(())
     }
 
     /// Each local pool's entry applied, and dropped from each pool that no longer names the node.
-    async fn report(&self, pools: &[RoadwarriorPool], planned: &[plan::Planned]) {
+    async fn report(
+        &self,
+        pools: &[RoadwarriorPool],
+        planned: &[plan::Planned],
+        applied: &mut Transitions,
+    ) {
         let now = Time(k8s_openapi::jiff::Timestamp::now());
         let manager = field_manager(self.node_name);
         for pool in pools {
-            let Some(patch) = patch_for(self.node_name, pool, planned, &now) else {
+            let Some(patch) = patch_for(self.node_name, pool, planned, &now, applied) else {
                 continue;
             };
             let name = pool.metadata.name.as_deref().unwrap_or_default();
@@ -301,10 +352,11 @@ fn patch_for(
     pool: &RoadwarriorPool,
     planned: &[plan::Planned],
     now: &Time,
+    applied: &mut Transitions,
 ) -> Option<Value> {
     let name = pool.metadata.name.as_deref().unwrap_or_default();
     match planned.iter().find(|planned| planned.pool == name) {
-        Some(planned) => Some(status_patch(node, pool, &planned.outcome, now)),
+        Some(planned) => Some(status_patch(node, pool, &planned.outcome, now, applied)),
         None if has_entry(pool, node) => Some(unowned()),
         None => None,
     }
@@ -428,7 +480,13 @@ mod tests {
 
     #[test]
     fn a_running_pool_reports_its_interface_and_clients_configured() {
-        let patch = status_patch("node-a", &pool(json!(null)), &run(), &time(1000));
+        let patch = status_patch(
+            "node-a",
+            &pool(json!(null)),
+            &run(),
+            &time(1000),
+            &mut Transitions::default(),
+        );
         let entry = entry(&patch);
         assert_eq!(entry["node"], "node-a");
         assert_eq!(entry["observedGeneration"], 3);
@@ -454,7 +512,13 @@ mod tests {
 
     #[test]
     fn a_refused_pool_reports_its_reason_and_message_and_no_interface() {
-        let patch = status_patch("node-a", &pool(json!(null)), &refused(), &time(1000));
+        let patch = status_patch(
+            "node-a",
+            &pool(json!(null)),
+            &refused(),
+            &time(1000),
+            &mut Transitions::default(),
+        );
         let entry = entry(&patch);
         assert!(entry.get("interface").is_none(), "{entry}");
         assert_eq!(entry["clients"], 0);
@@ -487,7 +551,13 @@ mod tests {
             }]})
         };
         let transition = |status: Value, outcome: &Outcome| {
-            let patch = status_patch("node-a", &pool(status), outcome, &time(1000));
+            let patch = status_patch(
+                "node-a",
+                &pool(status),
+                outcome,
+                &time(1000),
+                &mut Transitions::default(),
+            );
             entry(&patch)["conditions"][0]["lastTransitionTime"].clone()
         };
         assert_eq!(
@@ -514,6 +584,54 @@ mod tests {
         );
     }
 
+    // The pool's watch can lag this process's own writes: what it applied decides first, and the
+    // stored condition only seeds it.
+    #[test]
+    fn a_transition_is_what_this_process_last_applied_seeded_from_the_store() {
+        let stored = json!({"nodes": [{
+            "node": "node-a",
+            "observedGeneration": 2,
+            "clients": 2,
+            "conditions": [{
+                "type": "Ready",
+                "status": "True",
+                "reason": CONFIGURED,
+                "message": "",
+                "lastTransitionTime": time(500),
+            }],
+        }]});
+        let since = |patch: &Value| entry(patch)["conditions"][0]["lastTransitionTime"].clone();
+        let mut applied = Transitions::default();
+        let seeded = status_patch(
+            "node-a",
+            &pool(stored.clone()),
+            &run(),
+            &time(1000),
+            &mut applied,
+        );
+        assert_eq!(since(&seeded), json!(time(500)));
+
+        // Refused, then running again, while the store still shows the old condition.
+        let refused_at = status_patch(
+            "node-a",
+            &pool(stored.clone()),
+            &refused(),
+            &time(1001),
+            &mut applied,
+        );
+        assert_eq!(since(&refused_at), json!(time(1001)));
+        let again = status_patch(
+            "node-a",
+            &pool(stored.clone()),
+            &run(),
+            &time(1002),
+            &mut applied,
+        );
+        assert_eq!(since(&again), json!(time(1002)));
+        let steady = status_patch("node-a", &pool(stored), &run(), &time(1003), &mut applied);
+        assert_eq!(since(&steady), json!(time(1002)));
+    }
+
     fn planned(pool: &str, outcome: Outcome) -> plan::Planned {
         plan::Planned {
             pool: pool.to_owned(),
@@ -526,7 +644,13 @@ mod tests {
         let with_entry =
             pool(json!({"nodes": [{"node": "node-a", "observedGeneration": 2, "clients": 0}]}));
         let patch = |pool: &RoadwarriorPool, planned: &[plan::Planned]| {
-            patch_for("node-a", pool, planned, &time(1000))
+            patch_for(
+                "node-a",
+                pool,
+                planned,
+                &time(1000),
+                &mut Transitions::default(),
+            )
         };
         let local = patch(&pool(json!(null)), &[planned("north", run())]).unwrap();
         assert_eq!(entry(&local)["node"], "node-a");

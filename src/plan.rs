@@ -149,7 +149,8 @@ mod tests {
             "metadata": {"name": name},
             "spec": {
                 "nodes": nodes,
-                "port": 51820,
+                // A port of its own: two local pools on one would clash.
+                "port": if name == "north" { 51820 } else { 51821 },
                 "address": address,
                 "endpoint": "node-a.example.com",
                 "secretName": name,

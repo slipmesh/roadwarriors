@@ -58,6 +58,11 @@ pub enum Refusal {
     NameTooLong {
         interface: String,
     },
+    /// Another pool the node runs listens on the same port.
+    PortTaken {
+        port: u16,
+        other_pool: String,
+    },
     ClientsOverlap {
         client: String,
         allowed_ip: IpNet,
@@ -73,6 +78,7 @@ impl Refusal {
         match self {
             Self::Overlap { .. } | Self::SpansPool { .. } => "Overlap",
             Self::NameTooLong { .. } => "NameTooLong",
+            Self::PortTaken { .. } => "PortTaken",
             Self::ClientsOverlap { .. } => "ClientsOverlap",
         }
     }
@@ -108,6 +114,10 @@ impl fmt::Display for Refusal {
                 f,
                 "client {client}'s {address} spans its pool's network {with}: its route would \
                  replace the pool's own; give the client another"
+            ),
+            Self::PortTaken { port, other_pool } => write!(
+                f,
+                "port {port} is pool {other_pool}'s too on this node: give one of them another"
             ),
             Self::NameTooLong { interface } => write!(
                 f,
@@ -145,6 +155,15 @@ pub fn check(
     }
     clear(pool, node, others)?;
     clients_apart(pool, others)?;
+    if let Some(other) = others
+        .iter()
+        .find(|other| other.spec.port == pool.spec.port)
+    {
+        return Err(Refusal::PortTaken {
+            port: pool.spec.port,
+            other_pool: name(other).to_owned(),
+        });
+    }
     Ok(interface)
 }
 
@@ -279,7 +298,8 @@ mod tests {
             "metadata": {"name": name},
             "spec": {
                 "nodes": ["node-a"],
-                "port": 51820,
+                // A port of its own: two local pools on one would clash.
+                "port": if name == "north" { 51820 } else { 51821 },
                 "address": "203.0.113.1/27",
                 "address6": "2001:db8:0:1::1/64",
                 "endpoint": "node-a.example.com",
@@ -347,6 +367,23 @@ mod tests {
             "2001:db8:0:2::1/64",
             json!([client("tablet", &["203.0.113.70/32"])]),
         )
+    }
+
+    #[test]
+    fn a_pool_on_another_local_pools_port_is_refused() {
+        let mut south = south();
+        south.spec.port = 51820;
+        let refusal = check(&north(), "rw-", &node(), &[&south]).unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::PortTaken {
+                port: 51820,
+                other_pool: "south".to_owned()
+            }
+        );
+        assert_eq!(refusal.reason(), "PortTaken");
+        let text = refusal.to_string();
+        assert!(text.contains("51820") && text.contains("south"), "{text}");
     }
 
     #[test]
