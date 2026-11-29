@@ -52,10 +52,13 @@ kube = { version = "5.2.0", default-features = false, features = ["cel", "client
 prometheus-client = "0.26.0"
 sliplib-awg = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0" }
 sliplib-kube = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0" }
-sliplib-net = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0", features = ["netlink"] }
+sliplib-net = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0", features = ["netlink", "nft"] }
 sliplib-runtime = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0", features = ["metrics"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+sliplib-net = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0", features = ["testing"] }

@@ -9,8 +9,14 @@
 FROM alpine:3.24 AS certs
 RUN apk add --no-cache ca-certificates
 
+# The ACL is applied by a static `nft`. It is GPL and statically links LGPL and MIT code, so its
+# licenses go with it.
+FROM ghcr.io/slipmesh/talos-installer/nft:vX.Y.Z AS nft
+
 FROM scratch
 COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=nft /nft /nft
+COPY --from=nft /licenses /usr/share/licenses/nft
 ARG TARGETARCH
 COPY target/${TARGETARCH}/release/roadwarriors /roadwarriors
 ENTRYPOINT ["/roadwarriors"]

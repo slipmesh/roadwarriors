@@ -49,9 +49,9 @@ pool sets, each a string (`"4"`, `5000-5099`). A pool of plain WireGuard holds t
 - `protocol`: `tcp`, `udp`, `icmp` or `icmpv6`; left out, any;
 - `ports`, only with `tcp` or `udp`: each a port or `<first>-<last>`; left out, every port.
 
-The agent does not apply the groups yet. What a client starts is to be held to its groups' rules in
-its order, the first match deciding; no match is a deny. Replies, and connections from elsewhere to
-the client, are not held to them.
+What a client starts is held to its groups' rules in its order, the first match deciding; no match
+is a deny. Replies, and connections from elsewhere to the client, are not held to them. A
+destination is matched as the client sent it, before a Service address is translated.
 
 ## Running the agent
 
@@ -62,13 +62,16 @@ kubectl apply -f deploy/daemonset.yaml
 
 [`deploy/daemonset.yaml`](deploy/daemonset.yaml) runs
 `roadwarriors run --interface-prefix=rw- --metrics=<address:port>` on every node, in `slipmesh`,
-with its RBAC. On each change to a pool, a Secret in `slipmesh`, its node or a ServiceCIDR, the
-agent:
+with its RBAC. On each change to a pool, a group, a Secret in `slipmesh`, its node or a ServiceCIDR,
+the agent:
 
+- applies the ACL of the pools it runs as the nftables table `inet roadwarriors`, hooked on
+  prerouting before DNAT; where a client or a rule names a group that does not exist, it leaves the
+  table as it was, and each pool it runs is not ready, with the reason `GroupMissing`;
 - runs each pool that names the node as an AmneziaWG interface named `rw-<pool>`, with its key,
   port and obfuscation and a peer per client;
 - deletes each `amneziawg` interface of its prefix that no running pool names, a refused pool's
-  included, once it has listed the pools and the Secrets;
+  included, once it has listed the pools, the groups and the Secrets;
 - applies each pool's `status.nodes` entry for the node;
 - routes each client's `allowedIPs` through its pool's interface in `main` while its handshake is
   under 180 s old, under the protocol of the node's annotation
@@ -127,7 +130,13 @@ cargo test
 cargo deny --locked check licenses bans sources
 ```
 
-CI runs the same on every pull request. A license a dependency may come with is allowed in
+The ACL's test needs root and `nft` in `/usr/sbin`, and makes network namespaces of its own:
+
+```bash
+cargo test --test acl --config "target.'cfg(target_os = \"linux\")'.runner = 'sudo'" -- --ignored
+```
+
+CI runs all of it on every pull request. A license a dependency may come with is allowed in
 [`deny.toml`](deny.toml) and repeated in [`about.toml`](about.toml). Code style:
 [docs/CODESTYLE.md](docs/CODESTYLE.md).
 
@@ -144,4 +153,5 @@ CI runs the same on every pull request. A license a dependency may come with is 
 
 MIT or Apache-2.0, at your option - see [`LICENSE-MIT`](./LICENSE-MIT) and
 [`LICENSE-APACHE`](./LICENSE-APACHE). The image carries the licenses and notices of what is linked
-into the binary in `/usr/share/licenses/roadwarriors/`.
+into the binary in `/usr/share/licenses/roadwarriors/`, and those of its static `nft` in
+`/usr/share/licenses/nft/`.
