@@ -11,7 +11,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
-#[command(name = "slipmesh-rw", version, about = "The road warrior client tool")]
+#[command(
+    name = env!("CARGO_BIN_NAME"),
+    bin_name = env!("CARGO_BIN_NAME"),
+    version,
+    about = "The road warrior client tool"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

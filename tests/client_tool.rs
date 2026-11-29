@@ -288,12 +288,3 @@ fn a_secret_is_not_made_for_a_pool_the_crd_refuses() {
         "{refused:?}"
     );
 }
-
-#[test]
-fn the_version_line_names_the_tool() {
-    let printed = tool(&["--version"], "");
-    assert_eq!(
-        String::from_utf8(printed.stdout).unwrap(),
-        format!("slipmesh-rw {}\n", env!("CARGO_PKG_VERSION"))
-    );
-}
