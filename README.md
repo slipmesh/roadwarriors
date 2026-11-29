@@ -44,13 +44,10 @@ One per pool; the agent names the pool's interface after it, behind its own pref
 configured on it, and the `Ready` condition. The condition's reason is one of `Configured`,
 `Overlap`, `SecretUnreadable`, `GroupMissing`, `ClientsOverlap`, `KernelRefused` and `NameTooLong`.
 
-The pool's Secret is an `Opaque` one in the namespace `slipmesh`. `awg.private_key` is the pool's
-private key in base64, and each `awg.obfuscation.<field>` one field of the AmneziaWG obfuscation,
-named as sliplib's `Obfuscation` names it and read as the YAML scalar its string holds: `"4"` a
-number, `5000-5099` a range. A pool of plain WireGuard holds the key alone. Any other key is
-refused, and so are an empty or null value and an obfuscation the kernel module would refuse. A key
-is read from `stringData`, else from `data`. [`docs/example/secret.yaml`](docs/example/secret.yaml)
-is one, written under `stringData` to be read; `rw` writes `data`.
+The pool's Secret is an `Opaque` one in the namespace `slipmesh`: `awg.private_key`, the pool's
+private key in base64, and one `awg.obfuscation.<field>` per field of sliplib's `Obfuscation` the
+pool sets, each a string (`"4"`, `5000-5099`). A pool of plain WireGuard holds the key alone.
+[`docs/example/secret.yaml`](docs/example/secret.yaml) is one.
 
 ### `RoadwarriorGroup`
 
@@ -71,8 +68,8 @@ not held to them.
 
 ## The client tool
 
-`rw` edits a pool's manifest, prints the config a client imports, and prints or edits the pool's
-Secret. It reads the pool's Secret manifest decrypted, from a file or, as `-`, from stdin, so
+`rw` edits a pool's manifest and its Secret, and prints the config a client imports. It reads the
+pool's Secret manifest decrypted, from a file or, as `-`, from stdin, so
 `sops -d secret.yaml | rw … --secret -` works. It runs wherever the manifests are, Windows among
 them:
 
@@ -91,24 +88,21 @@ cargo build --release --bin rw
   key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin. No key goes on
   the command line, where shell history and the process list keep it, and only one of the two
   files can be stdin.
-- `rw secret --pool <file> --plain` prints a new Secret for a pool of plain WireGuard, named as
-  the pool's `secretName`, its key generated.
+- `rw secret --pool <file> --plain` prints a new Secret for a pool of plain WireGuard, its key
+  generated.
 - `rw secret --pool <file> <secret>`, `-` reading stdin, prints that Secret with each
-  `--set <key>=<value>` applied: `awg.obfuscation.<field>=<value>` sets a field, an empty value
-  removes it, and `awg.private_key=new` generates a new key, the only value it takes;
-  `awg.obfuscation.header_protection_key`, the one secret among the fields, takes `new` the same
-  way, or an empty value. Every other key is kept, the result is read back as above before it is
-  printed, and every key is written base64 under `data`: with client-side apply, Argo CD's
-  default, a key removed from the write-only `stringData` would stay in the cluster. A removal
-  names a key the Secret holds. A new Secret with obfuscation needs the sliplib release that mints
-  one.
+  `--set <key>=<value>` applied; an empty value removes the key. `awg.private_key` takes only
+  `new`, which generates a key, and `awg.obfuscation.header_protection_key` only `new` or an empty
+  value. `rw` writes every key under `data`, so that a removal reaches the cluster under
+  client-side apply.
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
 print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a
 scanner that refuses a dark terminal's; `add` takes them only for a key it generates, not with
 `--public-key`. Both refuse a pool by the CRD's CEL rules, and `add` a public key the pool already
 holds too; the lengths and counts the CRD bounds are left to the API server. They and `secret`
-refuse a Secret whose name is not the pool's `secretName`. The manifest is written back without its comments.
+refuse a Secret whose name is not the pool's `secretName`. The manifest is written back without its
+comments.
 
 ## Development
 
