@@ -83,12 +83,14 @@ cargo build --release --bin rw
     holds the key is printed once, and the key is kept nowhere else.
 - `rw remove --pool <file> --name <name>` removes a client.
 - `rw config --pool <file> --secret <file> --name <name>` prints a client's config, its private
-  key a placeholder unless `--private-key <key>` gives it.
+  key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin. No key goes on
+  the command line, where shell history and the process list keep it, and only one of the two
+  files can be stdin.
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
 print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a
-scanner that refuses a dark terminal's. `add` refuses a client the API server would, by the CRD's
-own rules, and a public key the pool already holds; the manifest is written back without its
+scanner that refuses a dark terminal's. Both refuse a pool the API server would, by the CRD's own
+rules, and `add` a public key the pool already holds too; the manifest is written back without its
 comments.
 
 ## Development

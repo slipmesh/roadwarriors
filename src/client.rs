@@ -98,7 +98,7 @@ pub fn add(
             .collect::<Result<_>>()?,
         groups: new.groups,
     };
-    let pool_name = pool.metadata.name.as_deref().unwrap_or_default();
+    let pool_name = pool_name(pool);
     if let Some(holder) = pool
         .spec
         .clients
@@ -147,6 +147,8 @@ pub fn config(
     private_key: Option<&PrivateKey>,
     chosen: Option<&str>,
 ) -> Result<String> {
+    pool.validate_cel()
+        .map_err(|refused| anyhow!("pool {:?}: {refused}", pool_name(pool)))?;
     let client = &pool.spec.clients[position(pool, name)?];
     let private_key = match private_key {
         Some(given) => {
@@ -170,10 +172,14 @@ fn position(pool: &RoadwarriorPool, name: &str) -> Result<usize> {
             let names: Vec<&str> = pool.spec.clients.iter().map(|c| c.name.as_str()).collect();
             format!(
                 "pool {:?} has no client {name:?}; its clients are {}",
-                pool.metadata.name.as_deref().unwrap_or_default(),
+                pool_name(pool),
                 names.join(", ")
             )
         })
+}
+
+fn pool_name(pool: &RoadwarriorPool) -> &str {
+    pool.metadata.name.as_deref().unwrap_or_default()
 }
 
 fn client_config(
@@ -515,6 +521,17 @@ mod tests {
         says(
             &config(&pool, &secret(), "tablet", None, None).unwrap_err(),
             &["tablet", "laptop, phone"],
+        );
+    }
+
+    // A manifest `rw` is pointed at need not have been applied.
+    #[test]
+    fn a_config_is_refused_for_a_pool_the_crd_refuses() {
+        let mut pool = pool();
+        pool.spec.clients[1].allowed_ips = vec!["203.0.113.6/28".to_owned()];
+        says(
+            &config(&pool, &secret(), "phone", None, None).unwrap_err(),
+            &["north", "allowedIPs"],
         );
     }
 

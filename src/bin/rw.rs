@@ -50,8 +50,10 @@ enum Command {
         pool: PathBuf,
         #[arg(long)]
         name: String,
+        /// The client's private key, from a file or, as `-`, from stdin: never on the command
+        /// line, where shell history and the process list keep it.
         #[arg(long)]
-        private_key: Option<String>,
+        private_key_file: Option<PathBuf>,
         #[command(flatten)]
         print: Print,
     },
@@ -111,16 +113,22 @@ fn main() -> Result<()> {
         Command::Config {
             pool: path,
             name,
-            private_key,
+            private_key_file,
             print,
         } => {
             let pool = read_pool(&path)?;
-            let secret = print
-                .secret
+            let secret_path = print.secret.as_deref().context(
+                "--secret is required: the config carries the pool's key and obfuscation",
+            )?;
+            anyhow::ensure!(
+                !(is_stdin(secret_path) && private_key_file.as_deref().is_some_and(is_stdin)),
+                "--secret and --private-key-file cannot both read stdin: give one of them a file"
+            );
+            let secret = read_secret(secret_path)?;
+            let private_key = private_key_file
                 .as_deref()
-                .context("--secret is required: the config carries the pool's key and obfuscation")
-                .and_then(read_secret)?;
-            let private_key = private_key.map(PrivateKey::from);
+                .map(|path| read_input(path).map(|text| PrivateKey::from(text.trim())))
+                .transpose()?;
             let text = client::config(
                 &pool,
                 &secret,
@@ -152,14 +160,22 @@ fn write_pool(path: &Path, pool: &RoadwarriorPool) -> Result<()> {
 }
 
 fn read_secret(path: &Path) -> Result<Secret> {
-    let text = if path == Path::new("-") {
+    let text = read_input(path)?;
+    sliplib_yaml::from_str(&text).with_context(|| format!("{} is not a Secret", path.display()))
+}
+
+fn is_stdin(path: &Path) -> bool {
+    path == Path::new("-")
+}
+
+/// A file, or stdin for `-`.
+fn read_input(path: &Path) -> Result<String> {
+    if is_stdin(path) {
         let mut text = String::new();
         std::io::stdin()
             .read_to_string(&mut text)
-            .context("reading the Secret from stdin")?;
-        text
-    } else {
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?
-    };
-    sliplib_yaml::from_str(&text).with_context(|| format!("{} is not a Secret", path.display()))
+            .context("reading stdin")?;
+        return Ok(text);
+    }
+    std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
 }

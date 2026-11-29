@@ -31,15 +31,15 @@ serde = { version = "1.0.229", features = ["derive"] }
 # The derive's code names it.
 serde_json = "1.0.154"
 # The pool's obfuscation.
-sliplib-config = { git = "https://github.com/slipmesh/sliplib", tag = "v0.28.2" }
-sliplib-fs = { git = "https://github.com/slipmesh/sliplib", tag = "v0.28.2" }
+sliplib-config = { git = "https://github.com/slipmesh/sliplib", tag = "v0.29.0" }
+sliplib-fs = { git = "https://github.com/slipmesh/sliplib", tag = "v0.29.0" }
 # `addressing::endpoint`, the host and port a client config dials.
-sliplib-mesh = { git = "https://github.com/slipmesh/sliplib", tag = "v0.28.2" }
+sliplib-mesh = { git = "https://github.com/slipmesh/sliplib", tag = "v0.29.0" }
 # A bare address of `--allowed-ips` read as its own network.
-sliplib-net = { git = "https://github.com/slipmesh/sliplib", tag = "v0.28.2" }
+sliplib-net = { git = "https://github.com/slipmesh/sliplib", tag = "v0.29.0" }
 # The pool's key and a client's.
-sliplib-secrets = { git = "https://github.com/slipmesh/sliplib", tag = "v0.28.2" }
-sliplib-yaml = { git = "https://github.com/slipmesh/sliplib", tag = "v0.28.2" }
+sliplib-secrets = { git = "https://github.com/slipmesh/sliplib", tag = "v0.29.0" }
+sliplib-yaml = { git = "https://github.com/slipmesh/sliplib", tag = "v0.29.0" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -8,6 +8,12 @@ use std::process::{Command, Output, Stdio};
 const KEY_C: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
 
 fn rw(args: &[&str], stdin: &str) -> Output {
+    let output = run(args, stdin);
+    assert!(output.status.success(), "rw {args:?}: {output:?}");
+    output
+}
+
+fn run(args: &[&str], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_rw"))
         .args(args)
         .stdin(Stdio::piped())
@@ -21,9 +27,7 @@ fn rw(args: &[&str], stdin: &str) -> Output {
         .unwrap()
         .write_all(stdin.as_bytes())
         .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "rw {args:?}: {output:?}");
-    output
+    child.wait_with_output().unwrap()
 }
 
 fn clients(pool: &Path) -> Vec<String> {
@@ -100,6 +104,52 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
     assert!(config.contains("Address = 203.0.113.30/32\n"), "{text}");
     assert!(!config.contains("<enter your private key here>"), "{text}");
     assert!(qr.contains('█'), "{text}");
+
+    // The key off argv, where shell history and the process list would keep it.
+    let key = dir.path().join("watch.key");
+    let line = config
+        .lines()
+        .find(|line| line.starts_with("PrivateKey = "))
+        .unwrap();
+    std::fs::write(&key, line.trim_start_matches("PrivateKey = ")).unwrap();
+    let printed = rw(
+        &[
+            "config",
+            "--pool",
+            pool_arg,
+            "--secret",
+            secret_arg,
+            "--name",
+            "watch",
+            "--private-key-file",
+            key.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert!(
+        String::from_utf8(printed.stdout)
+            .unwrap()
+            .contains(&format!("{line}\n"))
+    );
+    let both = run(
+        &[
+            "config",
+            "--pool",
+            pool_arg,
+            "--secret",
+            "-",
+            "--name",
+            "watch",
+            "--private-key-file",
+            "-",
+        ],
+        "",
+    );
+    assert!(!both.status.success(), "{both:?}");
+    assert!(
+        String::from_utf8_lossy(&both.stderr).contains("stdin"),
+        "{both:?}"
+    );
 
     rw(&["remove", "--pool", pool_arg, "--name", "tablet"], "");
     assert_eq!(clients(&pool), ["laptop", "phone", "watch"]);
