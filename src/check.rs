@@ -152,8 +152,9 @@ fn name(pool: &RoadwarriorPool) -> &str {
     pool.metadata.name.as_deref().unwrap_or_default()
 }
 
-/// Each address the API server let through is a CIDR; one that does not parse overlaps nothing.
-fn parsed(cidrs: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<IpNet> {
+/// Each address the API server let through is a CIDR; one that does not parse is left out, so it
+/// overlaps and matches nothing.
+pub(crate) fn parsed(cidrs: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<IpNet> {
     cidrs
         .into_iter()
         .filter_map(|cidr| sliplib_net::parse(cidr.as_ref()).ok())
