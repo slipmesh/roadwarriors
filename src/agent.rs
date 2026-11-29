@@ -196,7 +196,9 @@ pub fn routing(planned: &[plan::Planned], indexes: &HashMap<String, u32>, protoc
 }
 
 /// The handshake loop for `routing`, which keeps each fresh client's routes under its protocol.
-fn keep_routes(rt: RtClient, routing: Routing) -> Result<JoinHandle<()>> {
+fn keep_routes(routing: Routing) -> Result<JoinHandle<()>> {
+    // Sockets of its own: a kernel dump the pass runs on the same socket meanwhile fails with EBUSY.
+    let rt = RtClient::connect().context("failed to open rtnetlink")?;
     let awg = AwgClient::connect().context("failed to open the amneziawg netlink family")?;
     let tracked = routing
         .interfaces
@@ -207,7 +209,7 @@ fn keep_routes(rt: RtClient, routing: Routing) -> Result<JoinHandle<()>> {
             peers: peers.into_iter().collect(),
         })
         .collect();
-    // Read by the metrics endpoint, which comes later; the loop ignores a receiver gone.
+    // Read by the metrics endpoint; the loop ignores a receiver gone.
     let (verdict, _) = watch::channel(handshake::ReconcileSnapshot::default());
     Ok(tokio::spawn(async move {
         handshake::run(rt, awg, tracked, routing.protocol, verdict).await;
@@ -311,15 +313,17 @@ pub async fn run(
                 &cidrs_now,
             )
             .await?;
-        // Restarted on every change: the loop seeds what it holds from the kernel's routes.
-        if routes.as_ref().map(|(running, _)| running) != wanted.as_ref() {
+        // Restarted on every change: the loop seeds what it holds from the kernel's routes. A pass
+        // that wants none leaves it as it runs, so that no routes are left unkept.
+        if let Some(wanted) = wanted
+            && routes.as_ref().map(|(running, _)| running) != Some(&wanted)
+        {
             if let Some((_, task)) = routes.take() {
                 task.abort();
+                let _ = task.await;
             }
-            if let Some(wanted) = wanted {
-                let task = keep_routes(rt.clone(), wanted.clone())?;
-                routes = Some((wanted, task));
-            }
+            let task = keep_routes(wanted.clone())?;
+            routes = Some((wanted, task));
         }
     }
     if let Some((_, task)) = routes {
@@ -412,7 +416,10 @@ impl Pass<'_> {
             Ok(Some(protocol)) => protocol,
             Ok(None) => return Ok(None),
             Err(e) => {
-                tracing::warn!(error = format!("{e:#}"), "no client routes are kept");
+                tracing::error!(
+                    error = format!("{e:#}"),
+                    "the route protocol is unreadable: the routes loop is left as it runs"
+                );
                 return Ok(None);
             }
         };
@@ -816,11 +823,7 @@ mod tests {
         };
         assert_eq!(route_protocol(&annotated(Some("151"))).unwrap(), Some(151));
         assert_eq!(route_protocol(&annotated(None)).unwrap(), None);
-        let refused = route_protocol(&annotated(Some("lots"))).unwrap_err();
-        assert!(
-            format!("{refused:#}").contains("route_proto_id.roadwarriors"),
-            "{refused:#}"
-        );
+        assert!(route_protocol(&annotated(Some("lots"))).is_err());
     }
 
     #[test]

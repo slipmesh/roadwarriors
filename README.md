@@ -1,8 +1,8 @@
 # roadwarriors
 
 The road warrior agent of [slipmesh](https://github.com/slipmesh): a DaemonSet that runs each
-`RoadwarriorPool` on the nodes it names, as an AmneziaWG interface with its clients, their routes
-and their ACL.
+`RoadwarriorPool` on the nodes it names, as an AmneziaWG interface with its clients and their
+routes.
 
 ## The resources
 
@@ -71,7 +71,7 @@ node or a ServiceCIDR, the agent:
 - applies each pool's `status.nodes` entry for the node;
 - routes each client's `allowedIPs` through its pool's interface in `main` while its handshake is
   under 180 s old, under the protocol of the node's annotation
-  `slipmesh.net/route_proto_id.roadwarriors`; without the annotation it keeps no routes.
+  `slipmesh.net/route_proto_id.roadwarriors`; without the annotation it starts no routes loop.
 
 It does nothing until the node carries the annotation `slipmesh.net/interface_prefix.mesh`. A kernel
 error ends it, and the kubelet restarts it.
