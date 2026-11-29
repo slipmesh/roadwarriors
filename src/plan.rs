@@ -1,6 +1,6 @@
 //! What the agent makes of its node's pools, before it touches the kernel: each local pool as the
 //! interface it runs, or the refusal its status carries, and the interfaces of its prefix that no
-//! pool names any more.
+//! running pool names. A refused pool runs no interface.
 
 use crate::check::{self, NodeNetworks};
 use crate::crd::RoadwarriorPool;
@@ -9,8 +9,6 @@ use k8s_openapi::api::core::v1::Secret;
 use sliplib_config::Prefix;
 use sliplib_config::awg::{InterfaceEntry, PeerEntry};
 
-/// The reason of a pool that runs as it says.
-pub const CONFIGURED: &str = "Configured";
 /// The reason of a pool whose Secret is missing or refused.
 pub const SECRET_UNREADABLE: &str = "SecretUnreadable";
 
@@ -27,8 +25,6 @@ pub enum Outcome {
     Refused {
         reason: &'static str,
         message: String,
-        /// The pool's interface name, where it fits the kernel.
-        interface: Option<String>,
     },
 }
 
@@ -58,17 +54,12 @@ pub fn plan(
                 Err(refusal) => Outcome::Refused {
                     reason: refusal.reason(),
                     message: refusal.to_string(),
-                    interface: match refusal {
-                        check::Refusal::NameTooLong { .. } => None,
-                        _ => Some(format!("{prefix}{name}")),
-                    },
                 },
                 Ok(interface) => match held(pool, secrets) {
                     Ok(held) => Outcome::Run(Box::new(entry(pool, interface, held))),
                     Err(error) => Outcome::Refused {
                         reason: SECRET_UNREADABLE,
                         message: format!("{error:#}"),
-                        interface: Some(interface),
                     },
                 },
             };
@@ -124,14 +115,13 @@ fn entry(pool: &RoadwarriorPool, interface: String, held: secret::PoolSecret) ->
     }
 }
 
-/// The `amneziawg` links of `prefix`, of `links`, that no planned pool names, refused pools'
-/// included: a refused pool's interface stays as it was.
+/// The `amneziawg` links of `prefix`, of `links`, that no running pool names.
 pub fn stale(links: &[String], prefix: &str, planned: &[Planned]) -> Vec<String> {
     let named: Vec<&str> = planned
         .iter()
         .filter_map(|planned| match &planned.outcome {
             Outcome::Run(entry) => Some(entry.name.as_str()),
-            Outcome::Refused { interface, .. } => interface.as_deref(),
+            Outcome::Refused { .. } => None,
         })
         .collect();
     links
@@ -177,7 +167,7 @@ mod tests {
     fn north() -> RoadwarriorPool {
         let mut north = pool(
             "north",
-            &["node-a"],
+            &["node-b", "node-a"],
             "203.0.113.1/27",
             json!([
                 client("laptop", &["203.0.113.5/32", "2001:db8:0:1::5/128"]),
@@ -185,6 +175,7 @@ mod tests {
             ]),
         );
         north.spec.address6 = Some("2001:db8:0:1::1/64".to_owned());
+        north.spec.secret_name = "north-key".to_owned();
         north
     }
 
@@ -209,11 +200,9 @@ mod tests {
         }
     }
 
-    fn refused(planned: &Planned) -> (&'static str, Option<&str>) {
+    fn reason(planned: &Planned) -> &'static str {
         match &planned.outcome {
-            Outcome::Refused {
-                reason, interface, ..
-            } => (*reason, interface.as_deref()),
+            Outcome::Refused { reason, .. } => reason,
             Outcome::Run(_) => panic!("{planned:?} runs"),
         }
     }
@@ -221,13 +210,11 @@ mod tests {
     #[test]
     fn a_pool_that_names_the_node_runs_its_clients_on_its_interface() {
         let key = PrivateKey::generate();
-        let planned = plan(
-            &[north()],
-            &[secret_of("north", &key)],
-            "node-a",
-            &networks(),
-            "rw-",
-        );
+        let secrets = [
+            secret_of("south", &PrivateKey::generate()),
+            secret_of("north-key", &key),
+        ];
+        let planned = plan(&[north()], &secrets, "node-a", &networks(), "rw-");
         let [
             Planned {
                 pool,
@@ -242,6 +229,7 @@ mod tests {
         assert_eq!(entry.listen_port, 51820);
         let addresses: Vec<String> = entry.addresses.iter().map(|a| a.0.to_string()).collect();
         assert_eq!(addresses, ["203.0.113.1/27", "2001:db8:0:1::1/64"]);
+        // The Secret the pool names, not another.
         assert_eq!(entry.private_key, key);
         assert_eq!(
             entry.obfuscation,
@@ -287,20 +275,18 @@ mod tests {
         );
     }
 
+    // On another node, the same network is no clash: only the node's own pools are its others.
     #[test]
     fn a_pool_that_names_another_node_is_none_of_this_ones() {
-        let south = pool("south", &["node-b"], "203.0.113.65/27", json!([]));
         let key = PrivateKey::generate();
-        assert!(
-            plan(
-                &[south],
-                &[secret_of("south", &key)],
-                "node-a",
-                &networks(),
-                "rw-"
-            )
-            .is_empty()
-        );
+        let south = pool("south", &["node-b"], "203.0.113.1/27", json!([]));
+        let secrets = [secret_of("north-key", &key), secret_of("south", &key)];
+        let planned = plan(&[north(), south], &secrets, "node-a", &networks(), "rw-");
+        let runs: Vec<_> = planned
+            .iter()
+            .map(|p| (p.pool.as_str(), matches!(p.outcome, Outcome::Run(_))))
+            .collect();
+        assert_eq!(runs, [("north", true)]);
     }
 
     // Held against itself, every pool would overlap.
@@ -308,7 +294,7 @@ mod tests {
     fn a_pool_is_checked_against_the_nodes_other_pools_and_not_itself() {
         let key = PrivateKey::generate();
         let south = pool("south", &["node-a"], "203.0.113.65/27", json!([]));
-        let secrets = [secret_of("north", &key), secret_of("south", &key)];
+        let secrets = [secret_of("north-key", &key), secret_of("south", &key)];
         let planned = plan(&[north(), south], &secrets, "node-a", &networks(), "rw-");
         assert!(
             planned.iter().all(|p| matches!(p.outcome, Outcome::Run(_))),
@@ -317,13 +303,10 @@ mod tests {
 
         // A clash refuses both.
         let clash = pool("clash", &["node-a"], "203.0.113.1/27", json!([]));
-        let secrets = [secret_of("north", &key), secret_of("clash", &key)];
+        let secrets = [secret_of("north-key", &key), secret_of("clash", &key)];
         let planned = plan(&[north(), clash], &secrets, "node-a", &networks(), "rw-");
-        let reasons: Vec<_> = planned.iter().map(refused).collect();
-        assert_eq!(
-            reasons,
-            [("Overlap", Some("rw-north")), ("Overlap", Some("rw-clash"))]
-        );
+        let reasons: Vec<_> = planned.iter().map(reason).collect();
+        assert_eq!(reasons, ["Overlap", "Overlap"]);
     }
 
     #[test]
@@ -337,34 +320,35 @@ mod tests {
             &networks(),
             "rw-",
         );
-        assert_eq!(refused(&planned[0]), ("NameTooLong", None));
+        assert_eq!(reason(&planned[0]), "NameTooLong");
 
         let planned = plan(&[north()], &[], "node-a", &networks(), "rw-");
-        assert_eq!(refused(&planned[0]), (SECRET_UNREADABLE, Some("rw-north")));
+        assert_eq!(reason(&planned[0]), SECRET_UNREADABLE);
 
-        let mut keyless = secret_of("north", &key);
+        let mut keyless = secret_of("north-key", &key);
         keyless.data.as_mut().unwrap().remove(secret::PRIVATE_KEY);
         let planned = plan(&[north()], &[keyless], "node-a", &networks(), "rw-");
-        assert_eq!(refused(&planned[0]), (SECRET_UNREADABLE, Some("rw-north")));
+        assert_eq!(reason(&planned[0]), SECRET_UNREADABLE);
         let Outcome::Refused { message, .. } = &planned[0].outcome else {
             unreachable!()
         };
         assert!(message.contains(secret::PRIVATE_KEY), "{message}");
     }
 
+    // A refused pool is an absent one: its link goes with the rest.
     #[test]
-    fn a_link_of_the_prefix_that_no_pool_names_is_stale() {
+    fn a_link_of_the_prefix_that_no_running_pool_names_is_stale() {
         let key = PrivateKey::generate();
         let south = pool("south", &["node-a"], "203.0.113.65/27", json!([]));
         // north runs; south is refused, its Secret missing.
         let planned = plan(
             &[north(), south],
-            &[secret_of("north", &key)],
+            &[secret_of("north-key", &key)],
             "node-a",
             &networks(),
             "rw-",
         );
         let links = ["rw-north", "rw-south", "rw-gone", "mesh-b", "wg0"].map(str::to_owned);
-        assert_eq!(stale(&links, "rw-", &planned), ["rw-gone"]);
+        assert_eq!(stale(&links, "rw-", &planned), ["rw-south", "rw-gone"]);
     }
 }
