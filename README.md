@@ -44,9 +44,10 @@ One per pool; the agent names the pool's interface after it, behind its own pref
 configured on it, and the `Ready` condition. The condition's reason is one of `Configured`,
 `Overlap`, `SecretUnreadable`, `GroupMissing`, `ClientsOverlap`, `KernelRefused` and `NameTooLong`.
 
-The pool's Secret is an `Opaque` one in the namespace `slipmesh`, with `privateKey`, the pool's
-private key in base64, and `obfuscation`, the AmneziaWG obfuscation as YAML, left out for plain
-WireGuard; [`docs/example/secret.yaml`](docs/example/secret.yaml) is one.
+The pool's Secret is an `Opaque` one in the namespace `slipmesh`: `awg.private_key`, the pool's
+private key in base64, and one `awg.obfuscation.<field>` per field of sliplib's `Obfuscation` the
+pool sets, each a string (`"4"`, `5000-5099`). A pool of plain WireGuard holds the key alone.
+[`docs/example/secret.yaml`](docs/example/secret.yaml) is one.
 
 ### `RoadwarriorGroup`
 
@@ -67,9 +68,10 @@ not held to them.
 
 ## The client tool
 
-`rw` edits a pool's manifest and prints the config a client imports. It reads the pool's Secret
-manifest decrypted, from a file or, as `-`, from stdin, so `sops -d secret.yaml | rw … --secret -`
-works. It runs wherever the manifests are, Windows among them:
+`rw` edits a pool's manifest and its Secret, and prints the config a client imports. It reads the
+pool's Secret manifest decrypted, from a file or, as `-`, from stdin, so
+`sops -d secret.yaml | rw … --secret -` works. It runs wherever the manifests are, Windows among
+them:
 
 ```bash
 cargo build --release --bin rw
@@ -86,13 +88,21 @@ cargo build --release --bin rw
   key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin. No key goes on
   the command line, where shell history and the process list keep it, and only one of the two
   files can be stdin.
+- `rw secret --pool <file> --plain` prints a new Secret for a pool of plain WireGuard, its key
+  generated.
+- `rw secret --pool <file> <secret>`, `-` reading stdin, prints that Secret with each
+  `--set <key>=<value>` applied; an empty value removes the key. `awg.private_key` takes only
+  `new`, which generates a key, and `awg.obfuscation.header_protection_key` only `new` or an empty
+  value. `rw` writes every key under `data`, so that a removal reaches the cluster under
+  client-side apply.
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
 print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a
 scanner that refuses a dark terminal's; `add` takes them only for a key it generates, not with
 `--public-key`. Both refuse a pool by the CRD's CEL rules, and `add` a public key the pool already
-holds too; the lengths and counts the CRD bounds are left to the API server. Both refuse a Secret
-whose name is not the pool's `secretName`. The manifest is written back without its comments.
+holds too; the lengths and counts the CRD bounds are left to the API server. They and `secret`
+refuse a Secret whose name is not the pool's `secretName`. The manifest is written back without its
+comments.
 
 ## Development
 
