@@ -1,6 +1,6 @@
 //! What the agent refuses before it runs a pool on its node, each refusal with the reason its status
-//! carries: a pool network over the node's own, an interface name the kernel cannot take, and
-//! client addresses that overlap, which the ACL's source map cannot hold.
+//! carries: a pool network or a client address over the node's own networks, an interface name the
+//! kernel cannot take, and client addresses that overlap, which the ACL's source map cannot hold.
 
 use crate::crd::RoadwarriorPool;
 use sliplib_net::IpNet;
@@ -20,10 +20,12 @@ pub struct NodeNetworks {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// `address` is the pool's network, or `client`'s address where one is named.
     Overlap {
         address: IpNet,
         node: &'static str,
         with: IpNet,
+        client: Option<String>,
     },
     NameTooLong {
         interface: String,
@@ -55,9 +57,20 @@ impl fmt::Display for Refusal {
                 address,
                 node,
                 with,
+                client: None,
             } => write!(
                 f,
                 "the pool's network {address} overlaps the node's {node} {with}: give the pool another"
+            ),
+            Self::Overlap {
+                address,
+                node,
+                with,
+                client: Some(client),
+            } => write!(
+                f,
+                "client {client}'s {address} overlaps the node's {node} {with}: a route to it \
+                 would take the node's traffic; give the client another"
             ),
             Self::NameTooLong { interface } => write!(
                 f,
@@ -113,19 +126,26 @@ fn overlap(a: &IpNet, b: &IpNet) -> bool {
     a.contains(&b.network()) || b.contains(&a.network())
 }
 
+/// The pool's networks and every client address, which become routes through its interface.
 fn clear_of_the_node(pool: &RoadwarriorPool, node: &NodeNetworks) -> Result<(), Refusal> {
-    let addresses = parsed(pool.spec.address6.iter().chain([&pool.spec.address]));
+    let networks = parsed(pool.spec.address6.iter().chain([&pool.spec.address]));
+    let addresses = networks
+        .into_iter()
+        .map(|net| (None, net))
+        .chain(allowed_ips(pool).map(|(_, client, net)| (Some(client), net)));
     let internal_ips = node.internal_ips.iter().map(|ip| IpNet::from(*ip));
-    let held = internal_ips
+    let held: Vec<_> = internal_ips
         .map(|net| ("InternalIP", net))
         .chain(node.pod_cidrs.iter().map(|net| ("podCIDR", *net)))
-        .chain(node.service_cidrs.iter().map(|net| ("ServiceCIDR", *net)));
-    for (kind, with) in held {
-        if let Some(address) = addresses.iter().find(|address| overlap(address, &with)) {
+        .chain(node.service_cidrs.iter().map(|net| ("ServiceCIDR", *net)))
+        .collect();
+    for (client, address) in addresses {
+        if let Some((kind, with)) = held.iter().find(|(_, with)| overlap(&address, with)) {
             return Err(Refusal::Overlap {
-                address: *address,
+                address,
                 node: kind,
-                with,
+                with: *with,
+                client: client.map(str::to_owned),
             });
         }
     }
@@ -252,6 +272,7 @@ mod tests {
             address: net(address),
             node,
             with: net(with),
+            client: None,
         };
         for (internal, pods, services, refused) in [
             // The pool's network, not its address, holds the node's.
@@ -287,6 +308,30 @@ mod tests {
             };
             let refusal = check(&north(), "rw-", &node, &[]).unwrap_err();
             assert_eq!(refusal, refused);
+            assert_eq!(refusal.reason(), "Overlap");
+        }
+    }
+
+    // A route to it through the pool's interface would take the node's own traffic, and BIRD
+    // would announce it over the mesh.
+    #[test]
+    fn a_client_address_over_one_of_the_nodes_networks_is_refused() {
+        for (allowed_ip, node_network, with) in [
+            ("192.0.2.10/32", "InternalIP", "192.0.2.10/32"),
+            ("198.51.100.128/25", "podCIDR", "198.51.100.0/24"),
+            ("198.18.0.0/15", "ServiceCIDR", "198.18.0.0/16"),
+        ] {
+            let pool = pool("north", json!([client("laptop", &[allowed_ip])]));
+            let refusal = check(&pool, "rw-", &node(), &[]).unwrap_err();
+            assert_eq!(
+                refusal,
+                Refusal::Overlap {
+                    address: net(allowed_ip),
+                    node: node_network,
+                    with: net(with),
+                    client: Some("laptop".to_owned()),
+                }
+            );
             assert_eq!(refusal.reason(), "Overlap");
         }
     }
@@ -373,6 +418,13 @@ mod tests {
             address: net("203.0.113.1/27"),
             node: "InternalIP",
             with: net("203.0.113.20/32"),
+            client: None,
+        };
+        let client_overlap = Refusal::Overlap {
+            address: net("198.18.0.0/15"),
+            node: "ServiceCIDR",
+            with: net("198.18.0.0/16"),
+            client: Some("laptop".to_owned()),
         };
         let long = Refusal::NameTooLong {
             interface: "rw-abcdefghijklm".to_owned(),
@@ -388,6 +440,10 @@ mod tests {
             (
                 overlap,
                 &["203.0.113.1/27", "InternalIP", "203.0.113.20/32"][..],
+            ),
+            (
+                client_overlap,
+                &["laptop", "198.18.0.0/15", "ServiceCIDR", "198.18.0.0/16"][..],
             ),
             (long, &["rw-abcdefghijklm", "15"][..]),
             (
