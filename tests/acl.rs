@@ -153,11 +153,18 @@ async fn what_a_client_starts_is_held_to_its_groups_and_the_rest_passes() {
     .await
     .unwrap();
 
-    // Closed, all a client starts drops.
-    nft::apply(Path::new(NFT), &acl::closed("rw-"))
-        .await
-        .unwrap();
-    assert!(!answered(&laptop.probe, "192.0.2.5:4000"));
+    let rest = group(
+        "rest",
+        json!([{"action": "allow", "prefix": "192.0.2.5/32"}]),
+    );
+    // A list that reaches a missing group drops there.
+    let lost = pool(
+        "north",
+        json!([client("laptop", "198.51.100.2/32", &["gone", "rest"])]),
+    );
+    let table = acl::render(&[&lost], &[&lost], &[&rest], "rw-").table;
+    nft::apply(Path::new(NFT), &table).await.unwrap();
+    assert!(!answered(&laptop.probe, "192.0.2.5:4000"), "{table}");
 
     let north = pool(
         "north",
@@ -181,17 +188,13 @@ async fn what_a_client_starts_is_held_to_its_groups_and_the_rest_passes() {
         "servers",
         json!([{"action": "allow", "prefix": "0.0.0.0/0"}]),
     );
-    let rest = group(
-        "rest",
-        json!([{"action": "allow", "prefix": "192.0.2.5/32"}]),
-    );
     let table = acl::render(
         &[&north],
         &[&north, &south],
         &[&staff, &servers, &rest],
         "rw-",
     )
-    .unwrap();
+    .table;
     nft::apply(Path::new(NFT), &table).await.unwrap();
 
     for (to, passes, why) in [
@@ -214,6 +217,21 @@ async fn what_a_client_starts_is_held_to_its_groups_and_the_rest_passes() {
     ] {
         assert_eq!(answered(&laptop.probe, to), passes, "{to}: {why}\n{table}");
     }
+
+    // A flow it allowed drops once a table denies it.
+    let narrowed = pool(
+        "north",
+        json!([client("laptop", "198.51.100.2/32", &["staff"])]),
+    );
+    let table = acl::render(
+        &[&narrowed],
+        &[&narrowed, &south],
+        &[&staff, &servers, &rest],
+        "rw-",
+    )
+    .table;
+    nft::apply(Path::new(NFT), &table).await.unwrap();
+    assert!(!answered(&laptop.probe, "192.0.2.5:4000"), "{table}");
 
     // A connection from the network: the client's replies come in on `rw-x` and pass.
     let mut from_network =

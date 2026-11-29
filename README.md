@@ -53,6 +53,10 @@ What a client starts is held to its groups' rules in its order, the first match 
 is a deny. Replies, and connections from elsewhere to the client, are not held to them. A
 destination is matched as the client sent it, before a Service address is translated.
 
+A group a client lists or a rule names without its `RoadwarriorGroup` still holds the clients that
+list it, and has no rules: a client's list that reaches it drops there. A pool on the node with
+such a list is not ready, with the reason `GroupMissing`.
+
 ## Running the agent
 
 ```bash
@@ -65,14 +69,12 @@ kubectl apply -f deploy/daemonset.yaml
 with its RBAC. On each change to a pool, a group, a Secret in `slipmesh`, its node or a ServiceCIDR,
 the agent:
 
-- applies the ACL of the pools it runs as the nftables table `inet roadwarriors`, hooked on
-  prerouting before DNAT; where a client or a rule names a group that does not exist, it leaves the
-  table as it was, or loads one that passes no client where none is loaded, and each pool it runs is
-  not ready, with the reason `GroupMissing`;
-- runs each pool that names the node as an AmneziaWG interface named `rw-<pool>`, with its key,
-  port and obfuscation and a peer per client;
 - deletes each `amneziawg` interface of its prefix that no running pool names, a refused pool's
   included, once it has listed the pools, the groups and the Secrets;
+- applies the ACL of the pools it runs as the nftables table `inet roadwarriors`, hooked on
+  prerouting before DNAT;
+- runs each pool that names the node as an AmneziaWG interface named `rw-<pool>`, with its key,
+  port and obfuscation and a peer per client;
 - applies each pool's `status.nodes` entry for the node;
 - routes each client's `allowedIPs` through its pool's interface in `main` while its handshake is
   under 180 s old, under the protocol of the node's annotation

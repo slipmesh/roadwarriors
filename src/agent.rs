@@ -1,6 +1,6 @@
-//! On one node, every pool that names it: the ACL of the running pools applied, its interface
-//! converged from the pool and its Secret, the interfaces of the agent's prefix that no running pool
-//! names deleted, and each pool's status entry for the node applied.
+//! On one node, every pool that names it: the interfaces of the agent's prefix that no running pool
+//! names deleted, the ACL of the running pools applied, its interface converged from the pool and its
+//! Secret, and each pool's status entry for the node applied.
 
 use crate::acl::{self, GroupMissing};
 use crate::check::{self, NodeNetworks};
@@ -90,7 +90,7 @@ pub fn facts(node: &Node, service_cidrs: &[ServiceCIDR]) -> Facts {
 }
 
 /// The status patch of `pool` for `node`: its entry alone, under the node's field manager. A pool
-/// that runs while the node's ACL is left as it was, for `missing`, is not ready. The condition
+/// that runs with a list that reaches the missing group `missing` is not ready. The condition
 /// keeps the time of its last transition while its status and reason stay.
 pub fn status_patch(
     node: &str,
@@ -446,33 +446,6 @@ impl Pass<'_> {
             return Ok(None);
         }
         let planned = plan::plan(pools, secrets, self.node_name, &facts.networks, self.prefix);
-        // First, so that a client is held to its groups from its pool's first packet.
-        let all: Vec<&RoadwarriorPool> = pools.iter().collect();
-        let groups: Vec<&RoadwarriorGroup> = groups.iter().collect();
-        let missing = match acl::render(&running(pools, &planned), &all, &groups, self.prefix) {
-            Ok(table) => {
-                nft::apply(Path::new(NFT), &table)
-                    .await
-                    .context("failed to apply the ACL")?;
-                None
-            }
-            Err(missing) => {
-                // Where none is loaded, as after a reboot, the interfaces would otherwise run open.
-                let closed = acl::closed(self.prefix);
-                if nft::all_present(Path::new(NFT), &closed)
-                    .await
-                    .context("failed to list the nftables tables")?
-                {
-                    tracing::error!(error = %missing, "the ACL is left as it is");
-                } else {
-                    nft::apply(Path::new(NFT), &closed)
-                        .await
-                        .context("failed to apply the closed ACL")?;
-                    tracing::error!(error = %missing, "the ACL is closed: no client passes");
-                }
-                Some(missing)
-            }
-        };
         // First, so that a pool renamed on its port finds the port free.
         let links = rt
             .list_links_by_kind("amneziawg")
@@ -487,6 +460,16 @@ impl Pass<'_> {
                 .await
                 .with_context(|| format!("failed to delete interface {name}"))?;
         }
+        // Before the interfaces, so that a client is held to its groups from its pool's first packet.
+        let all: Vec<&RoadwarriorPool> = pools.iter().collect();
+        let groups: Vec<&RoadwarriorGroup> = groups.iter().collect();
+        let acl = acl::render(&running(pools, &planned), &all, &groups, self.prefix);
+        nft::apply(Path::new(NFT), &acl.table)
+            .await
+            .context("failed to apply the ACL")?;
+        for (pool, missing) in &acl.missing {
+            tracing::warn!(pool, error = %missing, "a list of the pool drops at a missing group");
+        }
         for planned in &planned {
             if let Outcome::Run(entry) = &planned.outcome {
                 interface::ensure_interface(rt, awg, entry)
@@ -495,8 +478,7 @@ impl Pass<'_> {
             }
         }
         self.clients.send_replace(metrics::clients(&planned));
-        self.report(pools, &planned, missing.as_ref(), applied)
-            .await;
+        self.report(pools, &planned, &acl.missing, applied).await;
         let protocol = match route_protocol(node) {
             Ok(Some(protocol)) => protocol,
             Ok(None) => return Ok(None),
@@ -527,7 +509,7 @@ impl Pass<'_> {
         &self,
         pools: &[RoadwarriorPool],
         planned: &[plan::Planned],
-        missing: Option<&GroupMissing>,
+        missing: &BTreeMap<String, GroupMissing>,
         applied: &mut Transitions,
     ) {
         let now = Time(k8s_openapi::jiff::Timestamp::now());
@@ -555,7 +537,7 @@ fn patch_for(
     node: &str,
     pool: &RoadwarriorPool,
     planned: &[plan::Planned],
-    missing: Option<&GroupMissing>,
+    missing: &BTreeMap<String, GroupMissing>,
     now: &Time,
     applied: &mut Transitions,
 ) -> Option<Value> {
@@ -565,7 +547,7 @@ fn patch_for(
             node,
             pool,
             &planned.outcome,
-            missing,
+            missing.get(name),
             now,
             applied,
         )),
@@ -930,13 +912,35 @@ mod tests {
                 "node-a",
                 pool,
                 planned,
-                None,
+                &BTreeMap::new(),
                 &time(1000),
                 &mut Transitions::default(),
             )
         };
         let local = patch(&pool(json!(null)), &[planned("north", run())]).unwrap();
         assert_eq!(entry(&local)["node"], "node-a");
+        // Each pool by its own missing group, and no other pool's.
+        let reason = |missing: &str| {
+            let missing = BTreeMap::from([(
+                missing.to_owned(),
+                acl::GroupMissing {
+                    group: "gone".to_owned(),
+                    by: "client laptop".to_owned(),
+                },
+            )]);
+            let patch = patch_for(
+                "node-a",
+                &pool(json!(null)),
+                &[planned("north", run())],
+                &missing,
+                &time(1000),
+                &mut Transitions::default(),
+            )
+            .unwrap();
+            entry(&patch)["conditions"][0]["reason"].clone()
+        };
+        assert_eq!(reason("north"), json!("GroupMissing"));
+        assert_eq!(reason("south"), json!(CONFIGURED));
         // A patch of no status drops what this node's field manager applied.
         assert_eq!(
             patch(&with_entry, &[planned("south", run())]),
