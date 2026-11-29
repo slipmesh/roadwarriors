@@ -16,16 +16,22 @@ use kube::api::{Patch, PatchParams};
 use kube::runtime::{WatchStreamExt, reflector, watcher};
 use serde_json::{Value, json};
 use sliplib_awg::genl::AwgClient;
+use sliplib_awg::handshake;
 use sliplib_awg::interface;
-use sliplib_config::annotations::INTERFACE_PREFIX_MESH;
+use sliplib_config::annotations::{INTERFACE_PREFIX_MESH, route_proto_id};
 use sliplib_kube::{Agent, ApiTimeouts};
+use sliplib_net::IpNet;
 use sliplib_net::route::RtClient;
 use sliplib_runtime::Shutdown;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 const API_VERSION: &str = "slipmesh.net/v1alpha1";
 const KIND: &str = "RoadwarriorPool";
 const READY: &str = "Ready";
+/// The route class of the clients' routes, whose protocol the node's annotation gives.
+const ROUTE_CLASS: &str = "roadwarriors";
 /// The reason of a pool that runs as it says.
 const CONFIGURED: &str = "Configured";
 
@@ -138,6 +144,78 @@ pub fn status_patch(
     })
 }
 
+/// The routes the handshake loop keeps: the protocol, and per running pool's interface its index
+/// and each client's addresses by public key.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Routing {
+    pub protocol: u8,
+    pub interfaces: BTreeMap<String, (u32, BTreeMap<String, Vec<IpNet>>)>,
+}
+
+/// The protocol of the clients' routes, from the node's annotation of the class `roadwarriors`;
+/// none without it.
+pub fn route_protocol(node: &Node) -> Result<Option<u8>> {
+    let key = route_proto_id(ROUTE_CLASS);
+    node.metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(&key))
+        .map(|value| {
+            value
+                .parse()
+                .with_context(|| format!("annotation {key}: {value:?} is not a protocol number"))
+        })
+        .transpose()
+}
+
+/// The running pools of `planned` whose interface has an index in `indexes`, with `protocol`.
+pub fn routing(planned: &[plan::Planned], indexes: &HashMap<String, u32>, protocol: u8) -> Routing {
+    let interfaces = planned
+        .iter()
+        .filter_map(|planned| match &planned.outcome {
+            Outcome::Run(entry) => Some(entry),
+            Outcome::Refused { .. } => None,
+        })
+        .filter_map(|entry| {
+            let index = *indexes.get(&entry.name)?;
+            let peers = entry
+                .peers
+                .iter()
+                .filter_map(|peer| {
+                    let ips = peer.allowed_ips.as_ref()?;
+                    Some((peer.public_key.clone(), ips.iter().map(|ip| ip.0).collect()))
+                })
+                .collect();
+            Some((entry.name.clone(), (index, peers)))
+        })
+        .collect();
+    Routing {
+        protocol,
+        interfaces,
+    }
+}
+
+/// The handshake loop for `routing`, which keeps each fresh client's routes under its protocol.
+fn keep_routes(routing: Routing) -> Result<JoinHandle<()>> {
+    // Sockets of its own: a kernel dump the pass runs on the same socket meanwhile fails with EBUSY.
+    let rt = RtClient::connect().context("failed to open rtnetlink")?;
+    let awg = AwgClient::connect().context("failed to open the amneziawg netlink family")?;
+    let tracked = routing
+        .interfaces
+        .into_iter()
+        .map(|(name, (index, peers))| handshake::TrackedInterface {
+            name,
+            index,
+            peers: peers.into_iter().collect(),
+        })
+        .collect();
+    // Read by the metrics endpoint; the loop ignores a receiver gone.
+    let (verdict, _) = watch::channel(handshake::ReconcileSnapshot::default());
+    Ok(tokio::spawn(async move {
+        handshake::run(rt, awg, tracked, routing.protocol, verdict).await;
+    }))
+}
+
 /// What this process last applied of each pool's `Ready` condition, by pool: the store lags its own
 /// writes, and a pass that read it alone could keep applying two transition times in turn.
 pub type Transitions = HashMap<String, Applied>;
@@ -197,6 +275,7 @@ pub async fn run(
     let mut listed = Listed::default();
     let mut node: Option<Node> = None;
     let mut applied = Transitions::new();
+    let mut routes: Option<(Routing, JoinHandle<()>)> = None;
     loop {
         tokio::select! {
             Some(event) = pool_events.next() => listed.pools |= done("RoadwarriorPool", event),
@@ -223,16 +302,32 @@ pub async fn run(
             node_name: &agent.node,
             prefix,
         };
-        pass.run(
-            &rt,
-            &mut awg,
-            &mut applied,
-            node,
-            &pools_now,
-            &secrets_now,
-            &cidrs_now,
-        )
-        .await?;
+        let wanted = pass
+            .run(
+                &rt,
+                &mut awg,
+                &mut applied,
+                node,
+                &pools_now,
+                &secrets_now,
+                &cidrs_now,
+            )
+            .await?;
+        // Restarted on every change: the loop seeds what it holds from the kernel's routes. A pass
+        // that wants none leaves it as it runs, so that no routes are left unkept.
+        if let Some(wanted) = wanted
+            && routes.as_ref().map(|(running, _)| running) != Some(&wanted)
+        {
+            if let Some((_, task)) = routes.take() {
+                task.abort();
+                let _ = task.await;
+            }
+            let task = keep_routes(wanted.clone())?;
+            routes = Some((wanted, task));
+        }
+    }
+    if let Some((_, task)) = routes {
+        task.abort();
     }
     Ok(())
 }
@@ -281,18 +376,18 @@ impl Pass<'_> {
         pools: &[RoadwarriorPool],
         secrets: &[Secret],
         service_cidrs: &[ServiceCIDR],
-    ) -> Result<()> {
+    ) -> Result<Option<Routing>> {
         let facts = facts(node, service_cidrs);
         let Some(mesh_prefix) = facts.mesh_prefix else {
             tracing::debug!(
                 annotation = INTERFACE_PREFIX_MESH,
                 "this node has no mesh prefix yet; nothing is touched"
             );
-            return Ok(());
+            return Ok(None);
         };
         if let Err(clash) = check::prefixes_apart(self.prefix, &mesh_prefix) {
             tracing::error!(error = clash, "nothing is touched");
-            return Ok(());
+            return Ok(None);
         }
         let planned = plan::plan(pools, secrets, self.node_name, &facts.networks, self.prefix);
         // First, so that a pool renamed on its port finds the port free.
@@ -317,7 +412,29 @@ impl Pass<'_> {
             }
         }
         self.report(pools, &planned, applied).await;
-        Ok(())
+        let protocol = match route_protocol(node) {
+            Ok(Some(protocol)) => protocol,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                tracing::error!(
+                    error = format!("{e:#}"),
+                    "the route protocol is unreadable: the routes loop is left as it runs"
+                );
+                return Ok(None);
+            }
+        };
+        let mut indexes = HashMap::new();
+        for planned in &planned {
+            if let Outcome::Run(entry) = &planned.outcome
+                && let Some(index) = rt
+                    .link_index(&entry.name)
+                    .await
+                    .with_context(|| format!("failed to read interface {}", entry.name))?
+            {
+                indexes.insert(entry.name.clone(), index);
+            }
+        }
+        Ok(Some(routing(&planned, &indexes, protocol)))
     }
 
     /// Each local pool's entry applied, and dropped from each pool that no longer names the node.
@@ -690,5 +807,69 @@ mod tests {
         };
         assert!(all(true, true, true));
         assert!(!all(false, true, true) && !all(true, false, true) && !all(true, true, false));
+    }
+
+    #[test]
+    fn the_route_protocol_is_the_nodes_annotation_of_the_roadwarriors_class() {
+        let annotated = |value: Option<&str>| {
+            let mut annotations = serde_json::Map::new();
+            if let Some(value) = value {
+                annotations.insert(
+                    "slipmesh.net/route_proto_id.roadwarriors".to_owned(),
+                    json!(value),
+                );
+            }
+            node(json!({"metadata": {"name": "node-a", "annotations": annotations}}))
+        };
+        assert_eq!(route_protocol(&annotated(Some("151"))).unwrap(), Some(151));
+        assert_eq!(route_protocol(&annotated(None)).unwrap(), None);
+        assert!(route_protocol(&annotated(Some("lots"))).is_err());
+    }
+
+    #[test]
+    fn the_routes_are_each_running_pools_clients_on_its_interface() {
+        let entry: sliplib_config::awg::InterfaceEntry = serde_json::from_value(json!({
+            "name": "rw-north",
+            "listen_port": 51820,
+            "private_key": PrivateKey::generate().expose(),
+            "peers": [
+                {"public_key": "AAAA", "allowed_ips": ["203.0.113.5/32", "2001:db8::5/128"]},
+                {"public_key": "BBBB", "allowed_ips": ["203.0.113.6/32"]},
+            ],
+        }))
+        .unwrap();
+        let gone: sliplib_config::awg::InterfaceEntry = serde_json::from_value(json!({
+            "name": "rw-gone",
+            "listen_port": 51821,
+            "private_key": PrivateKey::generate().expose(),
+        }))
+        .unwrap();
+        let planned = [
+            planned("north", Outcome::Run(Box::new(entry))),
+            planned("south", refused()),
+            // An interface without an index is none the kernel holds.
+            planned("gone", Outcome::Run(Box::new(gone))),
+        ];
+        let indexes = HashMap::from([("rw-north".to_owned(), 7)]);
+        let net = |cidr: &str| cidr.parse::<IpNet>().unwrap();
+        assert_eq!(
+            routing(&planned, &indexes, 151),
+            Routing {
+                protocol: 151,
+                interfaces: BTreeMap::from([(
+                    "rw-north".to_owned(),
+                    (
+                        7,
+                        BTreeMap::from([
+                            (
+                                "AAAA".to_owned(),
+                                vec![net("203.0.113.5/32"), net("2001:db8::5/128")]
+                            ),
+                            ("BBBB".to_owned(), vec![net("203.0.113.6/32")]),
+                        ])
+                    )
+                )]),
+            }
+        );
     }
 }
