@@ -153,8 +153,8 @@ pub fn config(
     let private_key = match private_key {
         Some(given) => {
             anyhow::ensure!(
-                given.public_key().context("--private-key")? == client.public_key,
-                "--private-key does not match the publicKey of client {name:?}"
+                given.public_key().context("--private-key-file")? == client.public_key,
+                "--private-key-file does not match the publicKey of client {name:?}"
             );
             ClientPrivateKey::Known(given.clone())
         }
