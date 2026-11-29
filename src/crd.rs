@@ -131,8 +131,7 @@ pub struct NodeStatus {
     #[schemars(length(max = MAX_NAME))]
     pub node: String,
     pub observed_generation: i64,
-    /// The pool's interface on the node; left out when its name would not fit the kernel's 15
-    /// bytes.
+    /// The pool's interface on the node; left out while the pool is refused.
     #[schemars(with = "String", length(max = 15))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,

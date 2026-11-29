@@ -7,7 +7,7 @@ use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use sliplib_config::Obfuscation;
-use sliplib_secrets::wireguard::PrivateKey;
+use sliplib_secrets::wireguard::{PrivateKey, decode_key};
 use sliplib_yaml::{Mapping, Value};
 use std::collections::BTreeMap;
 
@@ -73,6 +73,10 @@ pub fn read(secret: &Secret) -> Result<PoolSecret> {
     obfuscation
         .validate()
         .with_context(|| format!("Secret {name:?}: its obfuscation"))?;
+    if let Some(key) = &obfuscation.header_protection_key {
+        decode_key(key.expose())
+            .with_context(|| format!("Secret {name:?}: {OBFUSCATION}header_protection_key"))?;
+    }
     Ok(PoolSecret {
         private_key,
         obfuscation,
@@ -298,6 +302,18 @@ mod tests {
                     ("awg.obfuscation.jc", "null"),
                 ],
                 vec!["north", "awg.obfuscation.jc", "empty"],
+            ),
+            // The module takes it as 32 bytes, the same as a private key.
+            (
+                vec![
+                    (PRIVATE_KEY, refused.as_str()),
+                    ("awg.obfuscation.s1", "12"),
+                    ("awg.obfuscation.s2", "13"),
+                    ("awg.obfuscation.s3", "12"),
+                    ("awg.obfuscation.s4", "12"),
+                    ("awg.obfuscation.header_protection_key", "not-a-key"),
+                ],
+                vec!["north", "awg.obfuscation.header_protection_key"],
             ),
             // What the module refuses: a header protection key without the nonce in s3 and s4.
             (

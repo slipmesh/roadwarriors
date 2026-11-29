@@ -1,5 +1,5 @@
 # Pull requests and pushes run the checks; only a merged release PR is built, in its own run, and
-# released as the image, with both CRDs attached.
+# released as the image, with both CRDs, the namespace and the DaemonSet attached.
 name: CI
 
 on:
@@ -22,7 +22,7 @@ jobs:
     uses: slipmesh/.github/.github/workflows/rust.yml@v4.0.2
 
   # The API server's own checks of the CRDs, their rules' cost among them, which no local evaluator
-  # estimates, and the examples against them, the Secret's among them.
+  # estimates, the examples against them, the Secret's among them, and the DaemonSet and its RBAC.
   apiserver:
     runs-on: ubuntu-26.04
     steps:
@@ -37,8 +37,9 @@ jobs:
           kubectl apply -f deploy/pool-crd.yaml -f deploy/group-crd.yaml
           kubectl wait --for condition=established --timeout=60s crd/roadwarriorpools.slipmesh.net crd/roadwarriorgroups.slipmesh.net
           kubectl apply --dry-run=server -f docs/example/pool.yaml -f docs/example/group.yaml
-          kubectl create namespace slipmesh
+          kubectl apply -f deploy/namespace.yaml
           kubectl apply --dry-run=server -f docs/example/secret.yaml
+          kubectl apply --dry-run=server -f deploy/daemonset.yaml
 
   release-commit:
     if: github.event_name == 'push'
@@ -96,4 +97,9 @@ jobs:
       tag: ${{ needs.release-commit.outputs.version }}
       latest: ${{ needs.release-commit.outputs.latest == 'true' }}
       prerelease: ${{ needs.release-commit.outputs.prerelease == 'true' }}
-      assets: deploy/pool-crd.yaml deploy/group-crd.yaml
+      # Whatever tag the manifest carries, so the asset never names another release's image.
+      prepare: |
+        sed -i "s|\(image: ghcr.io/slipmesh/roadwarriors\):[^[:space:]]*|\1:$RELEASE_TAG|" deploy/daemonset.yaml
+        grep -n 'image:' deploy/daemonset.yaml
+        grep -q "roadwarriors:$RELEASE_TAG" deploy/daemonset.yaml
+      assets: deploy/pool-crd.yaml deploy/group-crd.yaml deploy/namespace.yaml deploy/daemonset.yaml

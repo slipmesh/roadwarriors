@@ -1,0 +1,8 @@
+# What talks to the API server and the kernel's netlink, which no test here stands in for: the
+# watches and the pass that converges, deletes and reports. A run on a node covers them.
+exclude_re = [
+  "replace run -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
+  "delete ! in run",
+  "Pass<'_>::run",
+  "Pass<'_>::report",
+]

@@ -182,9 +182,7 @@ spec:
                       - type
                       x-kubernetes-list-type: map
                     interface:
-                      description: |-
-                        The pool's interface on the node; left out when its name would not fit the kernel's 15
-                        bytes.
+                      description: The pool's interface on the node; left out while the pool is refused.
                       maxLength: 15
                       type: string
                     node:

@@ -1,0 +1,113 @@
+# The agent on every node: a pod on a node no pool names deletes the interfaces of its prefix and
+# does nothing else. Apply it after both CRDs and `namespace.yaml`. The image carries a released
+# tag, never `:latest`.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: roadwarriors
+  namespace: slipmesh
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: roadwarriors
+rules:
+  - apiGroups: ["slipmesh.net"]
+    resources: ["roadwarriorpools"]
+    verbs: ["list", "watch"]
+  # Each node applies its own entry of the status, and nothing else.
+  - apiGroups: ["slipmesh.net"]
+    resources: ["roadwarriorpools/status"]
+    verbs: ["patch"]
+  # Its own Node, by a name field selector.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["servicecidrs"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: roadwarriors
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: roadwarriors
+subjects:
+  - kind: ServiceAccount
+    name: roadwarriors
+    namespace: slipmesh
+---
+# The pools' Secrets, and no other namespace's.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: roadwarriors
+  namespace: slipmesh
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: roadwarriors
+  namespace: slipmesh
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: roadwarriors
+subjects:
+  - kind: ServiceAccount
+    name: roadwarriors
+    namespace: slipmesh
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: roadwarriors
+  namespace: slipmesh
+  labels:
+    app: roadwarriors
+spec:
+  selector:
+    matchLabels:
+      app: roadwarriors
+  template:
+    metadata:
+      labels:
+        app: roadwarriors
+    spec:
+      serviceAccountName: roadwarriors
+      # The interfaces and routes it makes are the node's own.
+      hostNetwork: true
+      tolerations:
+        - operator: Exists
+      priorityClassName: system-node-critical
+      containers:
+        - name: roadwarriors
+          image: ghcr.io/slipmesh/roadwarriors:v0.1.0
+          # Root, which an added capability needs, with the node's links and routes and nothing more.
+          securityContext:
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          args: ["run", "--interface-prefix=rw-"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: RUST_LOG
+              value: info
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
