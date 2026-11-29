@@ -7,42 +7,31 @@ and their ACL.
 ## The resources
 
 Both are `slipmesh.net/v1alpha1` and cluster-scoped. [`deploy/pool-crd.yaml`](deploy/pool-crd.yaml)
-and [`deploy/group-crd.yaml`](deploy/group-crd.yaml) are their CRDs, as `roadwarriors crd pool` and
-`roadwarriors crd group` print them; a test fails when a file and the types differ, so after a
-change to the types, write them again:
+and [`deploy/group-crd.yaml`](deploy/group-crd.yaml) are their CRDs. After a change to the types,
+write them again:
 
 ```bash
 cargo run -- crd pool > deploy/pool-crd.yaml
 cargo run -- crd group > deploy/group-crd.yaml
 ```
 
-The API server refuses what breaks a rule below. Every list and string is bounded, which it needs
-to size the rules' cost; CI applies both CRDs and the examples to a throwaway cluster, since no
-local evaluator sizes them.
-
 ### `RoadwarriorPool`
 
 One per pool; the agent names the pool's interface after it, behind its own prefix.
 [`docs/example/pool.yaml`](docs/example/pool.yaml) has every field:
 
-- `nodes`: the nodes that run the pool, by `Node` name, at least one;
+- `nodes`: the nodes that run the pool, by `Node` name;
 - `port`: the UDP port it listens on;
 - `address`: the node's IPv4 address in the pool, with the pool's prefix length, and `address6`
   the same for IPv6, which may be left out;
 - `endpoint`: the host or address client configs dial, at `port`;
-- `dns`: the `DNS =` of client configs, addresses; left out, configs carry none;
+- `dns`: the `DNS =` of client configs; left out, configs carry none;
 - `secretName`: the pool's Secret, below;
-- `clients`, at most 256, each with:
-  - `publicKey`: its WireGuard public key, unique in the pool;
-  - `name`: unique in the pool;
-  - `allowedIPs`: its addresses, at least one, each a network with no host bits set and not `/0`;
-  - `groups`: the `RoadwarriorGroup`s it is held to, in the order they are tried, at least one,
-    none twice.
+- `clients`, each with `publicKey`, `name`, `allowedIPs`, its addresses, and `groups`, the
+  `RoadwarriorGroup`s it is held to, in the order they are tried.
 
 `status.nodes` holds one entry per node, which that node writes: `observedGeneration`, the
-`interface`, left out when its name would not fit the kernel's 15 bytes, the count of `clients`
-configured on it, and the `Ready` condition. The condition's reason is one of `Configured`,
-`Overlap`, `SecretUnreadable`, `GroupMissing`, `ClientsOverlap`, `KernelRefused` and `NameTooLong`.
+`interface`, the count of `clients` configured on it, and the `Ready` condition.
 
 The pool's Secret is an `Opaque` one in the namespace `slipmesh`: `awg.private_key`, the pool's
 private key in base64, and one `awg.obfuscation.<field>` per field of sliplib's `Obfuscation` the
@@ -51,20 +40,17 @@ pool sets, each a string (`"4"`, `5000-5099`). A pool of plain WireGuard holds t
 
 ### `RoadwarriorGroup`
 
-[`docs/example/group.yaml`](docs/example/group.yaml) holds a group with each kind of rule, and `all`, which
-restricts nothing. `rules` is
-ordered, at least one, each with:
+[`docs/example/group.yaml`](docs/example/group.yaml) holds a group with each kind of rule, and
+`all`, which restricts nothing. `rules` is ordered, each with:
 
 - `action`: `allow` or `deny`;
 - one destination: `prefix`, a network, or `group`, the `allowedIPs` of that group's clients in
   every pool;
 - `protocol`: `tcp`, `udp`, `icmp` or `icmpv6`; left out, any;
-- `ports`: each a port or `<first>-<last>`, with no leading zero, only with `tcp` or `udp`; left
-  out, every port.
+- `ports`, only with `tcp` or `udp`: each a port or `<first>-<last>`; left out, every port.
 
-What a client starts is held to its groups' rules in its order, a group's rules in theirs, and the
-first match decides; no match is a deny. Replies, and connections from elsewhere to the client, are
-not held to them.
+What a client starts is held to its groups' rules in its order, and the first match decides; no
+match is a deny. Replies, and connections from elsewhere to the client, are not held to them.
 
 ## The client tool
 
@@ -77,17 +63,14 @@ them:
 cargo build --release --bin rw
 ```
 
-- `rw add --pool <file> --name <name> --allowed-ips <list> --groups <list>` adds a client: the
-  lists comma-separated, a bare address in `--allowed-ips` a host, the groups in the order they
-  are tried.
+- `rw add --pool <file> --name <name> --allowed-ips <list> --groups <list>` adds a client, the
+  lists comma-separated.
   - With `--public-key <key>`, the client's own key, the manifest is all it changes.
   - Without it, `rw` generates the client's key, and `--secret <file>` is needed: the config that
     holds the key is printed once, and the key is kept nowhere else.
 - `rw remove --pool <file> --name <name>` removes a client.
 - `rw config --pool <file> --secret <file> --name <name>` prints a client's config, its private
-  key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin. No key goes on
-  the command line, where shell history and the process list keep it, and only one of the two
-  files can be stdin.
+  key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin.
 - `rw secret --pool <file> --plain` prints a new Secret for a pool of plain WireGuard, its key
   generated.
 - `rw secret --pool <file> <secret>`, `-` reading stdin, prints that Secret with each
@@ -97,12 +80,8 @@ cargo build --release --bin rw
   client-side apply.
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
-print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a
-scanner that refuses a dark terminal's; `add` takes them only for a key it generates, not with
-`--public-key`. Both refuse a pool by the CRD's CEL rules, and `add` a public key the pool already
-holds too; the lengths and counts the CRD bounds are left to the API server. They and `secret`
-refuse a Secret whose name is not the pool's `secretName`. The manifest is written back without its
-comments.
+print the config as a QR code too, and `--invert` to swap the code's dark and light modules. The
+manifest is written back without its comments.
 
 ## Development
 
@@ -113,11 +92,8 @@ cargo test
 cargo deny --locked check licenses bans sources
 ```
 
-CI runs the same on every pull request and every push to `main` and `release-*`: fmt, deny and
-the notices once, clippy and the tests for each of the x86-64 and arm64 musl targets, and
-`cargo audit`, which also runs weekly. The licenses a dependency may come with are the ones
-[`deny.toml`](deny.toml) allows; [`about.toml`](about.toml) repeats them for the notices the image
-carries, rendered through [`about.hbs`](about.hbs). Code style:
+CI runs the same on every pull request. A license a dependency may come with is allowed in
+[`deny.toml`](deny.toml) and repeated in [`about.toml`](about.toml). Code style:
 [docs/CODESTYLE.md](docs/CODESTYLE.md).
 
 ## Release
@@ -125,20 +101,11 @@ carries, rendered through [`about.hbs`](about.hbs). Code style:
 1. Run the Release PR workflow under Actions, with a version or none to take it from the commits
    since the last tag. It opens `chore: release vX.Y.Z`, which bumps `Cargo.toml` and
    `Cargo.lock` and regenerates `CHANGELOG.md`.
-2. Merging that pull request builds `ghcr.io/slipmesh/roadwarriors:sha-<commit>`, tags it `vX.Y.Z`, tags
-   the commit and creates a GitHub Release with both CRDs attached.
-
-Every other push and pull request only checks; a pull request also builds the image and pushes
-nothing.
+2. Merging that pull request builds `ghcr.io/slipmesh/roadwarriors:sha-<commit>`, tags it
+   `vX.Y.Z`, tags the commit and creates a GitHub Release with both CRDs attached.
 
 ## License
 
 MIT or Apache-2.0, at your option - see [`LICENSE-MIT`](./LICENSE-MIT) and
-[`LICENSE-APACHE`](./LICENSE-APACHE).
-
-The image carries the licenses and notices of what is linked into the binary in
-`/usr/share/licenses/roadwarriors/`: `THIRD-PARTY-NOTICES` for the crates, rendered with
-[cargo-about](https://embarkstudios.github.io/cargo-about/) from [`about.toml`](about.toml) and
-[`about.hbs`](about.hbs), and `COPYRIGHT-rust-std.html` and `COPYRIGHT-musl` for the Rust standard
-library and the musl libc. Every pull request renders the first, so a dependency under a license
-`about.toml` does not accept fails there.
+[`LICENSE-APACHE`](./LICENSE-APACHE). The image carries the licenses and notices of what is linked
+into the binary in `/usr/share/licenses/roadwarriors/`.
