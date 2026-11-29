@@ -52,6 +52,26 @@ pool sets, each a string (`"4"`, `5000-5099`). A pool of plain WireGuard holds t
 What a client starts is held to its groups' rules in its order, and the first match decides; no
 match is a deny. Replies, and connections from elsewhere to the client, are not held to them.
 
+## Running the agent
+
+```bash
+kubectl apply -f deploy/pool-crd.yaml -f deploy/group-crd.yaml -f deploy/namespace.yaml
+kubectl apply -f deploy/daemonset.yaml
+```
+
+[`deploy/daemonset.yaml`](deploy/daemonset.yaml) runs `roadwarriors run --interface-prefix=rw-` on
+every node, in `slipmesh`, with its RBAC. On each change to a pool, a Secret in `slipmesh`, its
+node or a ServiceCIDR, the agent:
+
+- runs each pool that names the node as an AmneziaWG interface named `rw-<pool>`, with its key,
+  port and obfuscation and a peer per client;
+- deletes each `amneziawg` interface of its prefix that no running pool names, a refused pool's
+  included, once it has listed the pools and the Secrets;
+- applies each pool's `status.nodes` entry for the node.
+
+It does nothing until the node carries the annotation `slipmesh.net/interface_prefix.mesh`. A kernel
+error ends it, and the kubelet restarts it.
+
 ## The client tool
 
 `rw` edits a pool's manifest and its Secret, and prints the config a client imports. It reads the
@@ -100,9 +120,10 @@ CI runs the same on every pull request. A license a dependency may come with is 
 
 1. Run the Release PR workflow under Actions, with a version or none to take it from the commits
    since the last tag. It opens `chore: release vX.Y.Z`, which bumps `Cargo.toml` and
-   `Cargo.lock` and regenerates `CHANGELOG.md`.
+   `Cargo.lock`, pins `deploy/daemonset.yaml`'s image to `vX.Y.Z` and regenerates `CHANGELOG.md`.
 2. Merging that pull request builds `ghcr.io/slipmesh/roadwarriors:sha-<commit>`, tags it
-   `vX.Y.Z`, tags the commit and creates a GitHub Release with both CRDs attached.
+   `vX.Y.Z`, tags the commit and creates a GitHub Release with both CRDs, the namespace and the
+   DaemonSet attached.
 
 ## License
 

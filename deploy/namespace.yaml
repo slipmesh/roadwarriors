@@ -1,0 +1,8 @@
+# The namespace of the agent and the pools' Secrets. The agent's pod needs the host's network and
+# NET_ADMIN, which the baseline Pod Security level, Talos's default, refuses.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: slipmesh
+  labels:
+    pod-security.kubernetes.io/enforce: privileged

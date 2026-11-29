@@ -44,5 +44,16 @@ sliplib-net = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0" }
 sliplib-secrets = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0" }
 sliplib-yaml = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0" }
 
+# The agent's, which needs Linux's netlink; `rw` builds everywhere without them.
+[target.'cfg(target_os = "linux")'.dependencies]
+futures = "0.3.34"
+kube = { version = "5.2.0", default-features = false, features = ["cel", "client", "derive", "runtime", "rustls-tls", "aws-lc-rs"] }
+sliplib-awg = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0" }
+sliplib-kube = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0" }
+sliplib-net = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0", features = ["netlink"] }
+sliplib-runtime = { git = "https://github.com/slipmesh/sliplib", tag = "v0.30.0" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1.44"
+
 [dev-dependencies]
 tempfile = "3.27.0"

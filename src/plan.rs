@@ -115,8 +115,13 @@ fn entry(pool: &RoadwarriorPool, interface: String, held: secret::PoolSecret) ->
     }
 }
 
-/// The `amneziawg` links of `prefix`, of `links`, that no running pool names.
-pub fn stale(links: &[String], prefix: &str, planned: &[Planned]) -> Vec<String> {
+/// The `amneziawg` links of `prefix`, of `links` as the kernel lists them by name and index, that
+/// no running pool names.
+pub fn stale<'a>(
+    links: &'a [(String, u32)],
+    prefix: &str,
+    planned: &[Planned],
+) -> Vec<&'a (String, u32)> {
     let named: Vec<&str> = planned
         .iter()
         .filter_map(|planned| match &planned.outcome {
@@ -126,8 +131,7 @@ pub fn stale(links: &[String], prefix: &str, planned: &[Planned]) -> Vec<String>
         .collect();
     links
         .iter()
-        .filter(|link| link.starts_with(prefix) && !named.contains(&link.as_str()))
-        .cloned()
+        .filter(|(name, _)| name.starts_with(prefix) && !named.contains(&name.as_str()))
         .collect()
 }
 
@@ -348,7 +352,15 @@ mod tests {
             &networks(),
             "rw-",
         );
-        let links = ["rw-north", "rw-south", "rw-gone", "mesh-b", "wg0"].map(str::to_owned);
-        assert_eq!(stale(&links, "rw-", &planned), ["rw-south", "rw-gone"]);
+        let links: Vec<(String, u32)> = ["rw-north", "rw-south", "rw-gone", "mesh-b", "wg0"]
+            .iter()
+            .zip(1..)
+            .map(|(name, index)| ((*name).to_owned(), index))
+            .collect();
+        let stale: Vec<_> = stale(&links, "rw-", &planned);
+        assert_eq!(
+            stale,
+            [&("rw-south".to_owned(), 2), &("rw-gone".to_owned(), 3)]
+        );
     }
 }

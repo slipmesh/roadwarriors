@@ -16,6 +16,14 @@ struct Cli {
 enum Command {
     /// Print the CRD of `kind`, as `deploy/` holds it.
     Crd { kind: Kind },
+    /// Run every pool that names this node, the node named by `NODE_NAME`.
+    #[cfg(target_os = "linux")]
+    Run {
+        /// What the pools' interfaces are named after, before the pool's name; the agent owns
+        /// every `amneziawg` interface that starts with it.
+        #[arg(long)]
+        interface_prefix: String,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -33,6 +41,34 @@ fn main() -> Result<()> {
             };
             print!("{}", sliplib_yaml::to_string(&crd)?);
         }
+        #[cfg(target_os = "linux")]
+        Command::Run { interface_prefix } => run(interface_prefix)?,
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::main]
+async fn run(prefix: String) -> Result<()> {
+    use sliplib_kube::ApiTimeouts;
+    use std::time::Duration;
+
+    /// Well inside the kubelet's default grace period of 30 s.
+    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+    const API_TIMEOUTS: ApiTimeouts = ApiTimeouts {
+        watch_secs: 60,
+        read: Duration::from_secs(65),
+    };
+
+    sliplib_runtime::init_tracing();
+    tracing::info!("{} {}", env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"));
+    sliplib_kube::run(
+        "roadwarriors",
+        SHUTDOWN_TIMEOUT,
+        API_TIMEOUTS,
+        move |agent, shutdown| async move {
+            roadwarriors::agent::run(agent, shutdown, &API_TIMEOUTS, &prefix).await
+        },
+    )
+    .await
 }

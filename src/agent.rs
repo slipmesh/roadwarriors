@@ -1,0 +1,570 @@
+//! On one node, every pool that names it: its interface converged from the pool and its Secret,
+//! the interfaces of the agent's prefix that no running pool names deleted, and each pool's status
+//! entry for the node applied.
+
+use crate::check::{self, NodeNetworks};
+use crate::crd::RoadwarriorPool;
+use crate::plan::{self, Outcome};
+use crate::secret;
+use anyhow::{Context, Result};
+use futures::StreamExt;
+use k8s_openapi::api::core::v1::{Node, Secret};
+use k8s_openapi::api::networking::v1::ServiceCIDR;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+use kube::Api;
+use kube::api::{Patch, PatchParams};
+use kube::runtime::{WatchStreamExt, reflector, watcher};
+use serde_json::{Value, json};
+use sliplib_awg::genl::AwgClient;
+use sliplib_awg::interface;
+use sliplib_config::annotations::INTERFACE_PREFIX_MESH;
+use sliplib_kube::{Agent, ApiTimeouts};
+use sliplib_net::route::RtClient;
+use sliplib_runtime::Shutdown;
+
+const API_VERSION: &str = "slipmesh.net/v1alpha1";
+const KIND: &str = "RoadwarriorPool";
+const READY: &str = "Ready";
+/// The reason of a pool that runs as it says.
+const CONFIGURED: &str = "Configured";
+
+/// What the node holds that a pass reads.
+#[derive(Debug, Default, PartialEq)]
+pub struct Facts {
+    pub networks: NodeNetworks,
+    /// `slipmesh.net/interface_prefix.mesh`.
+    pub mesh_prefix: Option<String>,
+}
+
+/// The node's InternalIPs, podCIDRs and mesh prefix, and every ServiceCIDR's networks.
+pub fn facts(node: &Node, service_cidrs: &[ServiceCIDR]) -> Facts {
+    let internal_ips = node
+        .status
+        .iter()
+        .flat_map(|status| status.addresses.iter().flatten())
+        .filter(|address| address.type_ == "InternalIP")
+        .filter_map(|address| address.address.parse().ok())
+        .collect();
+    let pod_cidrs = node
+        .spec
+        .iter()
+        .flat_map(|spec| spec.pod_cidrs.iter().flatten())
+        .filter_map(|cidr| cidr.parse().ok())
+        .collect();
+    let service_cidrs = service_cidrs
+        .iter()
+        .flat_map(|held| {
+            held.spec
+                .iter()
+                .flat_map(|spec| spec.cidrs.iter().flatten())
+        })
+        .filter_map(|cidr| cidr.parse().ok())
+        .collect();
+    let mesh_prefix = node
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(INTERFACE_PREFIX_MESH))
+        .cloned();
+    Facts {
+        networks: NodeNetworks {
+            internal_ips,
+            pod_cidrs,
+            service_cidrs,
+        },
+        mesh_prefix,
+    }
+}
+
+/// The status patch of `pool` for `node`: its entry alone, under the node's field manager. The
+/// condition keeps the time of its last transition while its status and reason stay.
+pub fn status_patch(node: &str, pool: &RoadwarriorPool, outcome: &Outcome, now: &Time) -> Value {
+    let (ready, reason, message, interface, clients) = match outcome {
+        Outcome::Run(entry) => ("True", CONFIGURED, "", Some(&entry.name), entry.peers.len()),
+        Outcome::Refused { reason, message } => ("False", *reason, message.as_str(), None, 0),
+    };
+    let held = pool
+        .status
+        .iter()
+        .flat_map(|status| &status.nodes)
+        .find(|entry| entry.node == node)
+        .and_then(|entry| entry.conditions.iter().find(|c| c.type_ == READY));
+    let since = match held {
+        Some(held) if held.status == ready && held.reason == reason => &held.last_transition_time,
+        _ => now,
+    };
+    let mut entry = json!({
+        "node": node,
+        "observedGeneration": pool.metadata.generation.unwrap_or_default(),
+        "clients": clients,
+        "conditions": [{
+            "type": READY,
+            "status": ready,
+            "reason": reason,
+            "message": message,
+            "lastTransitionTime": since,
+        }],
+    });
+    if let Some(interface) = interface {
+        entry["interface"] = json!(interface);
+    }
+    json!({
+        "apiVersion": API_VERSION,
+        "kind": KIND,
+        "status": {"nodes": [entry]},
+    })
+}
+
+/// The patch that drops `node`'s entry from a pool that no longer names it.
+fn unowned() -> Value {
+    json!({"apiVersion": API_VERSION, "kind": KIND})
+}
+
+fn field_manager(node: &str) -> PatchParams {
+    PatchParams::apply(&format!("roadwarriors/{node}")).force()
+}
+
+/// Watches every pool, the Secrets of the pools' namespace, this node and every ServiceCIDR until
+/// `shutdown`, and runs a pass on each change once each has been listed. A kernel error ends it.
+pub async fn run(
+    agent: Agent,
+    shutdown: Shutdown,
+    timeouts: &ApiTimeouts,
+    prefix: &str,
+) -> Result<()> {
+    let pools: Api<RoadwarriorPool> = Api::all(agent.client.clone());
+    let config = watcher::Config::default().timeout(timeouts.watch_secs);
+    let (pool_store, pool_writer) = reflector::store();
+    let (secret_store, secret_writer) = reflector::store();
+    let (cidr_store, cidr_writer) = reflector::store();
+    let mut pool_events = std::pin::pin!(reflector(
+        pool_writer,
+        watcher(pools.clone(), config.clone()).default_backoff()
+    ));
+    let mut secret_events = std::pin::pin!(reflector(
+        secret_writer,
+        watcher(
+            Api::<Secret>::namespaced(agent.client.clone(), secret::NAMESPACE),
+            config.clone()
+        )
+        .default_backoff()
+    ));
+    let mut cidr_events = std::pin::pin!(reflector(
+        cidr_writer,
+        watcher(Api::<ServiceCIDR>::all(agent.client.clone()), config).default_backoff()
+    ));
+    let mut node_events = std::pin::pin!(sliplib_kube::watch_one::<Node>(
+        Api::all(agent.client),
+        &agent.node,
+        timeouts
+    ));
+    let rt = RtClient::connect().context("failed to open rtnetlink")?;
+    let mut awg = AwgClient::connect().context("failed to open the amneziawg netlink family")?;
+    let mut listed = Listed::default();
+    let mut node: Option<Node> = None;
+    loop {
+        tokio::select! {
+            Some(event) = pool_events.next() => listed.pools |= done("RoadwarriorPool", event),
+            Some(event) = secret_events.next() => listed.secrets |= done("Secret", event),
+            Some(event) = cidr_events.next() => listed.service_cidrs |= done("ServiceCIDR", event),
+            Some(event) = node_events.next() => match event {
+                Ok(watcher::Event::Apply(read) | watcher::Event::InitApply(read)) => node = Some(read),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "watch of this node failed, retrying"),
+            },
+            () = shutdown.requested() => break,
+        }
+        let Some(node) = node.as_ref() else { continue };
+        if !listed.all() {
+            continue;
+        }
+        let pools_now: Vec<RoadwarriorPool> =
+            pool_store.state().iter().map(|p| (**p).clone()).collect();
+        let secrets_now: Vec<Secret> = secret_store.state().iter().map(|s| (**s).clone()).collect();
+        let cidrs_now: Vec<ServiceCIDR> =
+            cidr_store.state().iter().map(|c| (**c).clone()).collect();
+        let pass = Pass {
+            pools: &pools,
+            node_name: &agent.node,
+            prefix,
+        };
+        pass.run(&rt, &mut awg, node, &pools_now, &secrets_now, &cidrs_now)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Whether each watch has been listed in full once; till then a pass would delete what a pool not
+/// yet read runs.
+#[derive(Default)]
+struct Listed {
+    pools: bool,
+    secrets: bool,
+    service_cidrs: bool,
+}
+
+impl Listed {
+    fn all(&self) -> bool {
+        self.pools && self.secrets && self.service_cidrs
+    }
+}
+
+/// Whether `event` ends a listing; a failed watch is logged and retried with kube's backoff.
+fn done<K>(kind: &str, event: watcher::Result<watcher::Event<K>>) -> bool {
+    match event {
+        Ok(watcher::Event::InitDone) => true,
+        Ok(_) => false,
+        Err(e) => {
+            tracing::warn!(kind, error = %e, "watch failed, retrying");
+            false
+        }
+    }
+}
+
+struct Pass<'a> {
+    pools: &'a Api<RoadwarriorPool>,
+    node_name: &'a str,
+    prefix: &'a str,
+}
+
+impl Pass<'_> {
+    async fn run(
+        &self,
+        rt: &RtClient,
+        awg: &mut AwgClient,
+        node: &Node,
+        pools: &[RoadwarriorPool],
+        secrets: &[Secret],
+        service_cidrs: &[ServiceCIDR],
+    ) -> Result<()> {
+        let facts = facts(node, service_cidrs);
+        let Some(mesh_prefix) = facts.mesh_prefix else {
+            tracing::warn!(
+                annotation = INTERFACE_PREFIX_MESH,
+                "this node has no mesh prefix yet; nothing is touched"
+            );
+            return Ok(());
+        };
+        if let Err(clash) = check::prefixes_apart(self.prefix, &mesh_prefix) {
+            tracing::error!(error = clash, "nothing is touched");
+            return Ok(());
+        }
+        let planned = plan::plan(pools, secrets, self.node_name, &facts.networks, self.prefix);
+        for planned in &planned {
+            if let Outcome::Run(entry) = &planned.outcome {
+                interface::ensure_interface(rt, awg, entry)
+                    .await
+                    .with_context(|| format!("pool {}: interface {}", planned.pool, entry.name))?;
+            }
+        }
+        let links = rt
+            .list_links_by_kind("amneziawg")
+            .await
+            .context("failed to list the amneziawg links")?;
+        for (name, index) in plan::stale(&links, self.prefix, &planned) {
+            tracing::info!(
+                interface = name,
+                "deleting an interface no running pool names"
+            );
+            rt.delete_link(*index)
+                .await
+                .with_context(|| format!("failed to delete interface {name}"))?;
+        }
+        self.report(pools, &planned).await;
+        Ok(())
+    }
+
+    /// Each local pool's entry applied, and dropped from each pool that no longer names the node.
+    async fn report(&self, pools: &[RoadwarriorPool], planned: &[plan::Planned]) {
+        let now = Time(k8s_openapi::jiff::Timestamp::now());
+        let manager = field_manager(self.node_name);
+        for pool in pools {
+            let Some(patch) = patch_for(self.node_name, pool, planned, &now) else {
+                continue;
+            };
+            let name = pool.metadata.name.as_deref().unwrap_or_default();
+            if let Err(e) = self
+                .pools
+                .patch_status(name, &manager, &Patch::Apply(&patch))
+                .await
+            {
+                tracing::warn!(pool = name, error = %e, "failed to apply the status");
+            }
+        }
+    }
+}
+
+/// The status patch `pool` gets from `node`: its entry where the node runs it, the drop of the
+/// entry where the node no longer does, and none where the node never had one.
+fn patch_for(
+    node: &str,
+    pool: &RoadwarriorPool,
+    planned: &[plan::Planned],
+    now: &Time,
+) -> Option<Value> {
+    let name = pool.metadata.name.as_deref().unwrap_or_default();
+    match planned.iter().find(|planned| planned.pool == name) {
+        Some(planned) => Some(status_patch(node, pool, &planned.outcome, now)),
+        None if has_entry(pool, node) => Some(unowned()),
+        None => None,
+    }
+}
+
+fn has_entry(pool: &RoadwarriorPool, node: &str) -> bool {
+    pool.status
+        .iter()
+        .flat_map(|status| &status.nodes)
+        .any(|entry| entry.node == node)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sliplib_secrets::wireguard::PrivateKey;
+
+    fn node(value: Value) -> Node {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn service_cidr(cidrs: &[&str]) -> ServiceCIDR {
+        serde_json::from_value(
+            json!({"metadata": {"name": "kubernetes"}, "spec": {"cidrs": cidrs}}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_facts_are_the_nodes_internal_ips_pod_cidrs_and_mesh_prefix_and_every_service_cidr() {
+        let node = node(json!({
+            "metadata": {
+                "name": "node-a",
+                "annotations": {"slipmesh.net/interface_prefix.mesh": "mesh-"},
+            },
+            "spec": {"podCIDRs": ["198.51.100.0/24", "2001:db8:2::/64"]},
+            "status": {"addresses": [
+                {"type": "InternalIP", "address": "192.0.2.10"},
+                {"type": "ExternalIP", "address": "203.0.113.200"},
+                {"type": "Hostname", "address": "node-a"},
+                {"type": "InternalIP", "address": "2001:db8::10"},
+            ]},
+        }));
+        let services = [service_cidr(&["198.18.0.0/16", "2001:db8:1::/108"])];
+        assert_eq!(
+            facts(&node, &services),
+            Facts {
+                networks: NodeNetworks {
+                    internal_ips: vec![
+                        "192.0.2.10".parse().unwrap(),
+                        "2001:db8::10".parse().unwrap()
+                    ],
+                    pod_cidrs: vec![
+                        "198.51.100.0/24".parse().unwrap(),
+                        "2001:db8:2::/64".parse().unwrap()
+                    ],
+                    service_cidrs: vec![
+                        "198.18.0.0/16".parse().unwrap(),
+                        "2001:db8:1::/108".parse().unwrap()
+                    ],
+                },
+                mesh_prefix: Some("mesh-".to_owned()),
+            }
+        );
+        assert_eq!(
+            facts(
+                &super::tests::node(json!({"metadata": {"name": "node-a"}})),
+                &[]
+            ),
+            Facts::default()
+        );
+    }
+
+    fn pool(status: Value) -> RoadwarriorPool {
+        serde_json::from_value(json!({
+            "apiVersion": "slipmesh.net/v1alpha1",
+            "kind": "RoadwarriorPool",
+            "metadata": {"name": "north", "generation": 3},
+            "spec": {
+                "nodes": ["node-a"],
+                "port": 51820,
+                "address": "203.0.113.1/27",
+                "endpoint": "node-a.example.com",
+                "secretName": "north",
+            },
+            "status": status,
+        }))
+        .unwrap()
+    }
+
+    fn time(secs: i64) -> Time {
+        Time(k8s_openapi::jiff::Timestamp::from_second(secs).unwrap())
+    }
+
+    fn run() -> Outcome {
+        let entry: sliplib_config::awg::InterfaceEntry = serde_json::from_value(json!({
+            "name": "rw-north",
+            "listen_port": 51820,
+            "private_key": PrivateKey::generate().expose(),
+            "peers": [{"public_key": "AAAA"}, {"public_key": "BBBB"}],
+        }))
+        .unwrap();
+        Outcome::Run(Box::new(entry))
+    }
+
+    fn refused() -> Outcome {
+        Outcome::Refused {
+            reason: "Overlap",
+            message: "the pool's network overlaps".to_owned(),
+        }
+    }
+
+    fn entry(patch: &Value) -> &Value {
+        assert_eq!(patch["apiVersion"], "slipmesh.net/v1alpha1");
+        assert_eq!(patch["kind"], "RoadwarriorPool");
+        let nodes = patch["status"]["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1, "{patch}");
+        &nodes[0]
+    }
+
+    #[test]
+    fn a_running_pool_reports_its_interface_and_clients_configured() {
+        let patch = status_patch("node-a", &pool(json!(null)), &run(), &time(1000));
+        let entry = entry(&patch);
+        assert_eq!(entry["node"], "node-a");
+        assert_eq!(entry["observedGeneration"], 3);
+        assert_eq!(entry["interface"], "rw-north");
+        assert_eq!(entry["clients"], 2);
+        let ready = &entry["conditions"][0];
+        assert_eq!(
+            (
+                &ready["type"],
+                &ready["status"],
+                &ready["reason"],
+                &ready["message"]
+            ),
+            (
+                &json!("Ready"),
+                &json!("True"),
+                &json!(CONFIGURED),
+                &json!("")
+            )
+        );
+        assert_eq!(ready["lastTransitionTime"], json!(time(1000)));
+    }
+
+    #[test]
+    fn a_refused_pool_reports_its_reason_and_message_and_no_interface() {
+        let patch = status_patch("node-a", &pool(json!(null)), &refused(), &time(1000));
+        let entry = entry(&patch);
+        assert!(entry.get("interface").is_none(), "{entry}");
+        assert_eq!(entry["clients"], 0);
+        let ready = &entry["conditions"][0];
+        assert_eq!(
+            (&ready["status"], &ready["reason"], &ready["message"]),
+            (
+                &json!("False"),
+                &json!("Overlap"),
+                &json!("the pool's network overlaps")
+            )
+        );
+    }
+
+    // An unchanged status applies as a no-op, so the pool's own watch sees no change from it.
+    #[test]
+    fn a_condition_keeps_its_transition_time_until_its_status_or_reason_changes() {
+        let held = |reason: &str, status: &str, node: &str| {
+            json!({"nodes": [{
+                "node": node,
+                "observedGeneration": 2,
+                "clients": 2,
+                "conditions": [{
+                    "type": "Ready",
+                    "status": status,
+                    "reason": reason,
+                    "message": "",
+                    "lastTransitionTime": time(500),
+                }],
+            }]})
+        };
+        let transition = |status: Value, outcome: &Outcome| {
+            let patch = status_patch("node-a", &pool(status), outcome, &time(1000));
+            entry(&patch)["conditions"][0]["lastTransitionTime"].clone()
+        };
+        assert_eq!(
+            transition(held(CONFIGURED, "True", "node-a"), &run()),
+            json!(time(500))
+        );
+        assert_eq!(
+            transition(held("Overlap", "False", "node-a"), &run()),
+            json!(time(1000))
+        );
+        assert_eq!(
+            transition(held(CONFIGURED, "True", "node-a"), &refused()),
+            json!(time(1000))
+        );
+        // Another node's entry is that node's.
+        assert_eq!(
+            transition(held(CONFIGURED, "True", "node-b"), &run()),
+            json!(time(1000))
+        );
+        // Refused for another reason.
+        assert_eq!(
+            transition(held("NameTooLong", "False", "node-a"), &refused()),
+            json!(time(1000))
+        );
+    }
+
+    fn planned(pool: &str, outcome: Outcome) -> plan::Planned {
+        plan::Planned {
+            pool: pool.to_owned(),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn a_local_pool_gets_its_entry_and_one_that_left_the_node_loses_it() {
+        let with_entry =
+            pool(json!({"nodes": [{"node": "node-a", "observedGeneration": 2, "clients": 0}]}));
+        let patch = |pool: &RoadwarriorPool, planned: &[plan::Planned]| {
+            patch_for("node-a", pool, planned, &time(1000))
+        };
+        let local = patch(&pool(json!(null)), &[planned("north", run())]).unwrap();
+        assert_eq!(entry(&local)["node"], "node-a");
+        // A patch of no status drops what this node's field manager applied.
+        assert_eq!(
+            patch(&with_entry, &[planned("south", run())]),
+            Some(json!({"apiVersion": "slipmesh.net/v1alpha1", "kind": "RoadwarriorPool"}))
+        );
+        assert_eq!(patch(&pool(json!(null)), &[]), None);
+        assert_eq!(
+            field_manager("node-a").field_manager.as_deref(),
+            Some("roadwarriors/node-a")
+        );
+        assert!(field_manager("node-a").force);
+    }
+
+    #[test]
+    fn a_pass_waits_for_every_listing_and_a_listing_ends_at_init_done() {
+        let event = |event: watcher::Event<Node>| done("Node", Ok(event));
+        assert!(event(watcher::Event::InitDone));
+        assert!(!event(watcher::Event::Init));
+        assert!(!event(watcher::Event::Apply(node(
+            json!({"metadata": {"name": "node-a"}})
+        ))));
+        assert!(!done::<Node>(
+            "Node",
+            Err(watcher::Error::NoResourceVersion)
+        ));
+
+        let all = |pools, secrets, service_cidrs| {
+            Listed {
+                pools,
+                secrets,
+                service_cidrs,
+            }
+            .all()
+        };
+        assert!(all(true, true, true));
+        assert!(!all(false, true, true) && !all(true, false, true) && !all(true, true, false));
+    }
+}

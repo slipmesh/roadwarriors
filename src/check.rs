@@ -12,7 +12,7 @@ use std::net::IpAddr;
 const MAX_INTERFACE_NAME: usize = 15;
 
 /// The node's own networks, which no pool may reach into.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct NodeNetworks {
     pub internal_ips: Vec<IpAddr>,
     pub pod_cidrs: Vec<IpNet>,
