@@ -177,7 +177,7 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
 }
 
 #[test]
-fn a_pool_secret_is_made_plain_and_then_edited_through_stdin() {
+fn a_pool_secret_is_made_plain_and_obfuscated_and_edited_through_stdin() {
     let dir = tempfile::tempdir().unwrap();
     let pool = dir.path().join("pool.yaml");
     std::fs::copy("docs/example/pool.yaml", &pool).unwrap();

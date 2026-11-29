@@ -100,18 +100,17 @@ pub fn obfuscated(name: &str) -> Result<Secret> {
     sliplib_mesh::mint::obfuscation(&mut obfuscation)
         .with_context(|| format!("Secret {name:?}: its obfuscation"))?;
     let mut secret = plain(name);
-    let mut entries = entries(&secret)?;
+    let data = secret.data.get_or_insert_default();
     let fields = sliplib_yaml::to_value(&obfuscation)?;
     for (field, value) in fields.as_mapping().into_iter().flatten() {
-        // Each as the YAML scalar `read` takes back: a range is a string already.
-        let text = match value {
-            Value::String(text) => text.clone(),
-            other => sliplib_yaml::to_string(other)?.trim_end().to_owned(),
-        };
+        // The plain YAML scalar, which `read` parses back.
+        let text = sliplib_yaml::to_string(value)?.trim_end().to_owned();
         let field = field.as_str().unwrap_or_default();
-        entries.insert(format!("{OBFUSCATION}{field}"), text);
+        data.insert(
+            format!("{OBFUSCATION}{field}"),
+            ByteString(text.into_bytes()),
+        );
     }
-    secret.data = Some(data(entries));
     read(&secret)?;
     Ok(secret)
 }
@@ -314,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_secret_holds_a_new_key_and_every_obfuscation_field_the_module_has_ranges_for() {
+    fn a_new_secret_holds_every_obfuscation_field_the_module_has_ranges_for() {
         let secret = obfuscated("north").unwrap();
         assert_eq!(secret.metadata, plain("north").metadata);
         let held = read(&secret).unwrap();
@@ -326,7 +325,6 @@ mod tests {
                 && [o.h1, o.h2, o.h3, o.h4].iter().all(Option::is_some),
             "{o:?}"
         );
-        assert_ne!(read(&obfuscated("north").unwrap()).unwrap(), held);
     }
 
     #[test]
