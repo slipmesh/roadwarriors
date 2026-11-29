@@ -65,6 +65,32 @@ What a client starts is held to its groups' rules in its order, a group's rules 
 first match decides; no match is a deny. Replies, and connections from elsewhere to the client, are
 not held to them.
 
+## The client tool
+
+`rw` edits a pool's manifest and prints the config a client imports. It reads the pool's Secret
+manifest decrypted, from a file or, as `-`, from stdin, so `sops -d secret.yaml | rw … --secret -`
+works. It runs wherever the manifests are, Windows among them:
+
+```bash
+cargo build --release --bin rw
+```
+
+- `rw add --pool <file> --name <name> --allowed-ips <list> --groups <list>` adds a client: the
+  lists comma-separated, a bare address in `--allowed-ips` a host, the groups in the order they
+  are tried.
+  - With `--public-key <key>`, the client's own key, the manifest is all it changes.
+  - Without it, `rw` generates the client's key, and `--secret <file>` is needed: the config that
+    holds the key is printed once, and the key is kept nowhere else.
+- `rw remove --pool <file> --name <name>` removes a client.
+- `rw config --pool <file> --secret <file> --name <name>` prints a client's config, its private
+  key a placeholder unless `--private-key <key>` gives it.
+
+`add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
+print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a
+scanner that refuses a dark terminal's. `add` refuses a client the API server would, by the CRD's
+own rules, and a public key the pool already holds; the manifest is written back without its
+comments.
+
 ## Development
 
 ```bash

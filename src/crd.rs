@@ -30,6 +30,8 @@ const MAX_IP: u32 = 45;
     version = "v1alpha1",
     kind = "RoadwarriorPool",
     plural = "roadwarriorpools",
+    cel,
+    derive = "PartialEq",
     status = "PoolStatus",
     printcolumn = r#"{"name": "Nodes", "type": "string", "jsonPath": ".spec.nodes"}"#,
     printcolumn = r#"{"name": "Port", "type": "integer", "jsonPath": ".spec.port"}"#,
