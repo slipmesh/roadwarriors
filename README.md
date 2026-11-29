@@ -80,12 +80,15 @@ error ends it, and the kubelet restarts it.
 
 `rw` edits a pool's manifest and its Secret, and prints the config a client imports. It reads the
 pool's Secret manifest decrypted, from a file or, as `-`, from stdin, so
-`sops -d secret.yaml | rw … --secret -` works. It runs wherever the manifests are, Windows among
-them:
+`sops -d secret.yaml | rw … --secret -` works. A release carries it for Linux, statically linked,
+as `rw-linux-amd64` and `rw-linux-arm64`, with `SHA256SUMS`:
 
 ```bash
-cargo build --release --bin rw
+gh release download --repo slipmesh/roadwarriors --pattern rw-linux-amd64 --pattern SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+Elsewhere, Windows among them, it builds with `cargo build --release --bin rw`.
 
 - `rw add --pool <file> --name <name> --allowed-ips <list> --groups <list>` adds a client, the
   lists comma-separated.
@@ -126,8 +129,8 @@ CI runs the same on every pull request. A license a dependency may come with is 
    since the last tag. It opens `chore: release vX.Y.Z`, which bumps `Cargo.toml` and
    `Cargo.lock`, pins `deploy/daemonset.yaml`'s image to `vX.Y.Z` and regenerates `CHANGELOG.md`.
 2. Merging that pull request builds `ghcr.io/slipmesh/roadwarriors:sha-<commit>`, tags it
-   `vX.Y.Z`, tags the commit and creates a GitHub Release with both CRDs, the namespace and the
-   DaemonSet attached.
+   `vX.Y.Z`, tags the commit and creates a GitHub Release with both CRDs, the namespace, the
+   DaemonSet, `rw` for Linux and the notices attached.
 
 ## License
 
