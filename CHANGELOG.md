@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
+and follows [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-11-29
+
+### Breaking changes 💥
+
+- Hold each obfuscation field in a Secret key of its own, and print or edit a pool Secret with rw secret (#8)
+
+### Added ✨
+
+- Define the RoadwarriorPool and RoadwarriorGroup resources and print their CRDs (#2)
+- Add the client tool rw, which adds and removes a pool's clients and prints their configs (#3)
+- Check a pool against its node: networks, interface name and client addresses (#5)
+- Render a node's ACL as one nftables table (#7)
+- Generate a new pool Secret's obfuscation in rw secret, on sliplib v0.30.0 (#10)
+- Plan a node's pools as the interfaces they run, and the stale ones of the prefix (#11)
+- Run each pool that names the node as its interface, delete the stale ones and report status (#12)
+- Keep each fresh client's routes through its pool's interface (#13)
+
+### Build system 🛠️
+
+- Release the client tool as slipmesh-rw for Linux beside the image and the manifests (#14)
+
+### Documentation 📚
+
+- Shorten the README (#9)
+
+### Fixed 🐛
+
+- Refuse a pool whose networks clash with another pool's (#6)
+
+### Miscellaneous 🧹
+
+- Start the repository
+- Lay out the repository (#1)
