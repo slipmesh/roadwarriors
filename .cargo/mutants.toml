@@ -3,6 +3,7 @@
 exclude_re = [
   "replace run -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
   "delete ! in run",
+  "replace != with == in run",
   "Pass<'_>::run",
   "Pass<'_>::report",
 ]

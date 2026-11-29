@@ -49,8 +49,9 @@ pool sets, each a string (`"4"`, `5000-5099`). A pool of plain WireGuard holds t
 - `protocol`: `tcp`, `udp`, `icmp` or `icmpv6`; left out, any;
 - `ports`, only with `tcp` or `udp`: each a port or `<first>-<last>`; left out, every port.
 
-What a client starts is held to its groups' rules in its order, and the first match decides; no
-match is a deny. Replies, and connections from elsewhere to the client, are not held to them.
+The agent does not apply the groups yet. What a client starts is to be held to its groups' rules in
+its order, the first match deciding; no match is a deny. Replies, and connections from elsewhere to
+the client, are not held to them.
 
 ## Running the agent
 
@@ -67,7 +68,10 @@ node or a ServiceCIDR, the agent:
   port and obfuscation and a peer per client;
 - deletes each `amneziawg` interface of its prefix that no running pool names, a refused pool's
   included, once it has listed the pools and the Secrets;
-- applies each pool's `status.nodes` entry for the node.
+- applies each pool's `status.nodes` entry for the node;
+- routes each client's `allowedIPs` through its pool's interface in `main` while its handshake is
+  under 180 s old, under the protocol of the node's annotation
+  `slipmesh.net/route_proto_id.roadwarriors`; without the annotation it keeps no routes.
 
 It does nothing until the node carries the annotation `slipmesh.net/interface_prefix.mesh`. A kernel
 error ends it, and the kubelet restarts it.
