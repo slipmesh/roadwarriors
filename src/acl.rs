@@ -5,6 +5,7 @@
 //! carries a `comment`: the `nft` of kube-proxy before Kubernetes 1.36.3 crashes on a full
 //! recompute with one.
 
+use crate::check::parsed;
 use crate::crd::{Action, GroupRule, Protocol, RoadwarriorGroup, RoadwarriorPool};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use sliplib_net::IpNet;
@@ -222,14 +223,6 @@ fn name(metadata: &ObjectMeta) -> &str {
     metadata.name.as_deref().unwrap_or_default()
 }
 
-/// Each address the API server let through is a CIDR; one that does not parse matches nothing.
-fn parsed(cidrs: &[String]) -> Vec<IpNet> {
-    cidrs
-        .iter()
-        .filter_map(|cidr| sliplib_net::parse(cidr).ok())
-        .collect()
-}
-
 /// A set or map, its `elements` left out when it has none: nft refuses an empty list.
 fn declare(out: &mut String, head: &str, lines: &[&str], elements: &[String]) {
     out.push_str(&format!("    {head} {{\n"));
@@ -269,7 +262,7 @@ fn statements(rule: &GroupRule, index: &BTreeMap<&str, usize>) -> Vec<String> {
         (None, _) => String::new(),
     };
     let destinations = match (&rule.prefix, &rule.group) {
-        (Some(prefix), _) => parsed(std::slice::from_ref(prefix))
+        (Some(prefix), _) => parsed([prefix])
             .into_iter()
             .map(|net| match net {
                 IpNet::V4(_) => format!("ip daddr {net}"),
