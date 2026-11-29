@@ -45,6 +45,21 @@ enum Command {
         #[arg(long)]
         name: String,
     },
+    /// Print the pool's Secret: a new one with --plain, or the one read from <SECRET> with each
+    /// --set applied.
+    Secret {
+        #[arg(long)]
+        pool: PathBuf,
+        /// A new Secret for a pool of plain WireGuard, its key generated.
+        #[arg(long, conflicts_with_all = ["secret", "set"])]
+        plain: bool,
+        /// `<key>=<value>`, repeatable: `awg.obfuscation.<field>=<value>` sets a field and an empty
+        /// value removes it; `awg.private_key=new` generates a key.
+        #[arg(long, requires = "secret")]
+        set: Vec<String>,
+        /// The pool's Secret manifest, decrypted; `-` reads it from stdin.
+        secret: Option<PathBuf>,
+    },
     /// Print a client's config; its private key is a placeholder unless given.
     Config {
         #[arg(long)]
@@ -113,6 +128,27 @@ fn main() -> Result<()> {
                 removed.public_key,
                 path.display()
             );
+        }
+        Command::Secret {
+            pool: path,
+            plain,
+            set,
+            secret,
+        } => {
+            let pool = read_pool(&path)?;
+            let printed = match (plain, secret) {
+                (true, _) => roadwarriors::secret::plain(&pool.spec.secret_name),
+                (false, Some(input)) => {
+                    let held = read_secret(&input)?;
+                    roadwarriors::secret::of(&pool, &held)?;
+                    roadwarriors::secret::edit(held, &set)?
+                }
+                (false, None) => anyhow::bail!(
+                    "a new Secret with obfuscation needs the next sliplib release, which mints one: \
+                     give --plain for plain WireGuard, or the Secret to edit"
+                ),
+            };
+            print!("{}", sliplib_yaml::to_string(&printed)?);
         }
         Command::Config {
             pool: path,

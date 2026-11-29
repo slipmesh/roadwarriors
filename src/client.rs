@@ -2,6 +2,7 @@
 //! config a client imports, as text or a QR code.
 
 use crate::crd::{Client, RoadwarriorPool};
+use crate::secret;
 use anyhow::{Context, Result, anyhow, bail};
 use k8s_openapi::api::core::v1::Secret;
 use sliplib_config::Obfuscation;
@@ -14,50 +15,6 @@ use std::net::IpAddr;
 pub enum ClientPrivateKey {
     Known(PrivateKey),
     Unknown,
-}
-
-/// What a client config takes from the pool's Secret.
-#[derive(Debug, PartialEq)]
-pub struct Identity {
-    pub public_key: String,
-    pub obfuscation: Obfuscation,
-}
-
-/// The pool's public key and obfuscation, from its Secret.
-pub fn identity(secret: &Secret) -> Result<Identity> {
-    let name = secret.metadata.name.as_deref().unwrap_or_default();
-    let private_key = value(secret, "privateKey")?
-        .with_context(|| format!("Secret {name:?} has no privateKey"))?;
-    let public_key = PrivateKey::from(private_key)
-        .public_key()
-        .with_context(|| format!("Secret {name:?}: privateKey"))?;
-    let obfuscation: Obfuscation = match value(secret, "obfuscation")? {
-        Some(text) => sliplib_yaml::from_str(&text)
-            .with_context(|| format!("Secret {name:?}: obfuscation"))?,
-        None => Obfuscation::default(),
-    };
-    obfuscation
-        .validate()
-        .with_context(|| format!("Secret {name:?}: obfuscation"))?;
-    Ok(Identity {
-        public_key,
-        obfuscation,
-    })
-}
-
-/// `key` of `stringData`, else of `data`: the API server writes `stringData` over `data`.
-fn value(secret: &Secret, key: &str) -> Result<Option<String>> {
-    if let Some(text) = secret.string_data.as_ref().and_then(|data| data.get(key)) {
-        return Ok(Some(text.clone()));
-    }
-    secret
-        .data
-        .as_ref()
-        .and_then(|data| data.get(key))
-        .map(|bytes| {
-            String::from_utf8(bytes.0.clone()).with_context(|| format!("{key} is not UTF-8"))
-        })
-        .transpose()
 }
 
 /// A client to add: `allowed_ips` as `--allowed-ips` gives them, comma-separated.
@@ -186,21 +143,15 @@ fn client_config(
     private_key: &ClientPrivateKey,
     chosen: Option<&str>,
 ) -> Result<String> {
-    let secret_name = secret.metadata.name.as_deref().unwrap_or_default();
-    anyhow::ensure!(
-        secret_name == pool.spec.secret_name,
-        "the Secret given is {secret_name:?}, and pool {:?} holds its key in {:?}: give that one",
-        pool_name(pool),
-        pool.spec.secret_name
-    );
-    let identity = identity(secret)?;
+    secret::of(pool, secret)?;
+    let held = secret::read(secret)?;
     Ok(render_client_config(
         private_key,
         &client.allowed_ips,
         pool.spec.dns.as_ref().map(|dns| dns.join(", ")).as_deref(),
-        &identity.public_key,
+        &held.private_key.public_key()?,
         &endpoint(pool, chosen),
-        &identity.obfuscation,
+        &held.obfuscation,
     ))
 }
 
@@ -314,80 +265,11 @@ mod tests {
         sliplib_yaml::from_str(include_str!("../docs/example/secret.yaml")).unwrap()
     }
 
-    fn secret_of(private_key: &PrivateKey, obfuscation: Option<&str>) -> Secret {
-        let mut secret = secret();
-        let data = secret.string_data.as_mut().unwrap();
-        data.insert("privateKey".to_owned(), private_key.expose().to_owned());
-        match obfuscation {
-            Some(obfuscation) => data.insert("obfuscation".to_owned(), obfuscation.to_owned()),
-            None => data.remove("obfuscation"),
-        };
-        secret
-    }
-
     fn says(error: &anyhow::Error, parts: &[&str]) {
         let error = format!("{error:#}");
         for part in parts {
             assert!(error.contains(part), "{part:?} not in {error}");
         }
-    }
-
-    #[test]
-    fn the_identity_is_the_public_half_of_the_key_and_the_obfuscation_read_as_yaml() {
-        let key = PrivateKey::generate();
-        let read = identity(&secret_of(&key, Some("jc: 4\nh1: 5-9\n"))).unwrap();
-        assert_eq!(read.public_key, key.public_key().unwrap());
-        assert_eq!(
-            read.obfuscation,
-            Obfuscation {
-                jc: Some(4),
-                h1: Some(Range::new(5, 9).unwrap()),
-                ..Obfuscation::default()
-            }
-        );
-        assert_eq!(
-            identity(&secret_of(&key, None)).unwrap().obfuscation,
-            Obfuscation::default()
-        );
-        assert_eq!(identity(&secret()).unwrap().obfuscation.s2, Some(18));
-    }
-
-    // As the API server stores a Secret applied with `stringData`, and how a manifest may carry it.
-    #[test]
-    fn the_identity_reads_data_where_string_data_leaves_a_key_out() {
-        let key = PrivateKey::generate();
-        let mut secret = secret_of(&key, None);
-        let data = secret.string_data.take().unwrap();
-        secret.data = Some(
-            data.into_iter()
-                .map(|(name, value)| (name, k8s_openapi::ByteString(value.into_bytes())))
-                .collect(),
-        );
-        assert_eq!(
-            identity(&secret).unwrap().public_key,
-            key.public_key().unwrap()
-        );
-
-        let over = PrivateKey::generate();
-        secret.string_data = Some([("privateKey".to_owned(), over.expose().to_owned())].into());
-        assert_eq!(
-            identity(&secret).unwrap().public_key,
-            over.public_key().unwrap()
-        );
-    }
-
-    #[test]
-    fn a_secret_without_a_key_or_with_an_obfuscation_the_module_refuses_gives_no_identity() {
-        let mut keyless = secret();
-        keyless.string_data.as_mut().unwrap().remove("privateKey");
-        says(&identity(&keyless).unwrap_err(), &["north", "privateKey"]);
-
-        let key = PrivateKey::generate();
-        let refused = format!("header_protection_key: {}\n", key.expose());
-        says(
-            &identity(&secret_of(&key, Some(&refused))).unwrap_err(),
-            &["north", "obfuscation", "s3, s4"],
-        );
     }
 
     fn new_client<'a>(name: &'a str, public_key: Option<&'a str>) -> NewClient<'a> {
@@ -569,10 +451,14 @@ mod tests {
     #[test]
     fn a_config_carries_the_pools_dns_and_identity() {
         let text = config(&pool(), &secret(), "phone", None, None).unwrap();
-        let identity = identity(&secret()).unwrap();
+        let public_key = secret::read(&secret())
+            .unwrap()
+            .private_key
+            .public_key()
+            .unwrap();
         for line in [
             "DNS = 203.0.113.53\n".to_owned(),
-            format!("PublicKey = {}\n", identity.public_key),
+            format!("PublicKey = {public_key}\n"),
             "Endpoint = node-a.example.com:51820\n".to_owned(),
             "Jc = 4\n".to_owned(),
         ] {

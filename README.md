@@ -44,9 +44,12 @@ One per pool; the agent names the pool's interface after it, behind its own pref
 configured on it, and the `Ready` condition. The condition's reason is one of `Configured`,
 `Overlap`, `SecretUnreadable`, `GroupMissing`, `ClientsOverlap`, `KernelRefused` and `NameTooLong`.
 
-The pool's Secret is an `Opaque` one in the namespace `slipmesh`, with `privateKey`, the pool's
-private key in base64, and `obfuscation`, the AmneziaWG obfuscation as YAML, left out for plain
-WireGuard; [`docs/example/secret.yaml`](docs/example/secret.yaml) is one.
+The pool's Secret is an `Opaque` one in the namespace `slipmesh`. `awg.private_key` is the pool's
+private key in base64, and each `awg.obfuscation.<field>` one field of the AmneziaWG obfuscation,
+named as sliplib's `Obfuscation` names it and read as the YAML scalar its string holds: `"4"` a
+number, `5000-5099` a range. A pool of plain WireGuard holds the key alone. Any other key is
+refused, and so is an obfuscation the kernel module would refuse.
+[`docs/example/secret.yaml`](docs/example/secret.yaml) is one.
 
 ### `RoadwarriorGroup`
 
@@ -86,13 +89,20 @@ cargo build --release --bin rw
   key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin. No key goes on
   the command line, where shell history and the process list keep it, and only one of the two
   files can be stdin.
+- `rw secret --pool <file> --plain` prints a new Secret for a pool of plain WireGuard, named as
+  the pool's `secretName`, its key generated.
+- `rw secret --pool <file> <secret>`, `-` reading stdin, prints that Secret with each
+  `--set <key>=<value>` applied: `awg.obfuscation.<field>=<value>` sets a field, an empty value
+  removes it, and `awg.private_key=new` generates a new key, the only value it takes. Every other
+  key is kept, the result is read back as above before it is printed, and every key is written
+  under `stringData`. A new Secret with obfuscation needs the sliplib release that mints one.
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
 print the config as a QR code too, and `--invert` to swap the code's dark and light modules for a
 scanner that refuses a dark terminal's; `add` takes them only for a key it generates, not with
 `--public-key`. Both refuse a pool by the CRD's CEL rules, and `add` a public key the pool already
-holds too; the lengths and counts the CRD bounds are left to the API server. Both refuse a Secret
-whose name is not the pool's `secretName`. The manifest is written back without its comments.
+holds too; the lengths and counts the CRD bounds are left to the API server. They and `secret`
+refuse a Secret whose name is not the pool's `secretName`. The manifest is written back without its comments.
 
 ## Development
 
