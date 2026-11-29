@@ -359,7 +359,7 @@ mod tests {
         secret.string_data.as_ref().unwrap()
     }
 
-    /// What `rw` writes: every key under `data`, none under `stringData`.
+    /// What `slipmesh-rw` writes: every key under `data`, none under `stringData`.
     fn written(secret: &Secret) -> BTreeMap<String, String> {
         assert!(secret.string_data.is_none(), "{secret:?}");
         let data = secret.data.as_ref().unwrap();

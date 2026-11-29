@@ -78,29 +78,32 @@ error ends it, and the kubelet restarts it.
 
 ## The client tool
 
-`rw` edits a pool's manifest and its Secret, and prints the config a client imports. It reads the
-pool's Secret manifest decrypted, from a file or, as `-`, from stdin, so
-`sops -d secret.yaml | rw … --secret -` works. It runs wherever the manifests are, Windows among
-them:
+`slipmesh-rw` edits a pool's manifest and its Secret, and prints the config a client imports. It
+reads the pool's Secret manifest decrypted, from a file or, as `-`, from stdin, so
+`sops -d secret.yaml | slipmesh-rw … --secret -` works. A release carries it for Linux, statically
+linked, as `slipmesh-rw-linux-amd64` and `slipmesh-rw-linux-arm64`, with `SHA256SUMS`:
 
 ```bash
-cargo build --release --bin rw
+gh release download --repo slipmesh/roadwarriors --pattern slipmesh-rw-linux-amd64 --pattern SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-- `rw add --pool <file> --name <name> --allowed-ips <list> --groups <list>` adds a client, the
-  lists comma-separated.
+Elsewhere, Windows among them, it builds with `cargo build --release --bin slipmesh-rw`.
+
+- `slipmesh-rw add --pool <file> --name <name> --allowed-ips <list> --groups <list>` adds a client,
+  the lists comma-separated.
   - With `--public-key <key>`, the client's own key, the manifest is all it changes.
-  - Without it, `rw` generates the client's key, and `--secret <file>` is needed: the config that
-    holds the key is printed once, and the key is kept nowhere else.
-- `rw remove --pool <file> --name <name>` removes a client.
-- `rw config --pool <file> --secret <file> --name <name>` prints a client's config, its private
-  key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin.
-- `rw secret --pool <file>` prints a new Secret for the pool, its key and obfuscation generated;
-  with `--plain`, for a pool of plain WireGuard, its key alone.
-- `rw secret --pool <file> <secret>`, `-` reading stdin, prints that Secret with each
+  - Without it, `slipmesh-rw` generates the client's key, and `--secret <file>` is needed: the
+    config that holds the key is printed once, and the key is kept nowhere else.
+- `slipmesh-rw remove --pool <file> --name <name>` removes a client.
+- `slipmesh-rw config --pool <file> --secret <file> --name <name>` prints a client's config, its
+  private key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin.
+- `slipmesh-rw secret --pool <file>` prints a new Secret for the pool, its key and obfuscation
+  generated; with `--plain`, for a pool of plain WireGuard, its key alone.
+- `slipmesh-rw secret --pool <file> <secret>`, `-` reading stdin, prints that Secret with each
   `--set <key>=<value>` applied; an empty value removes the key. `awg.private_key` takes only
   `new`, which generates a key, and `awg.obfuscation.header_protection_key` only `new` or an empty
-  value. `rw` writes every key under `data`, so that a removal reaches the cluster under
+  value. `slipmesh-rw` writes every key under `data`, so that a removal reaches the cluster under
   client-side apply.
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
@@ -126,8 +129,8 @@ CI runs the same on every pull request. A license a dependency may come with is 
    since the last tag. It opens `chore: release vX.Y.Z`, which bumps `Cargo.toml` and
    `Cargo.lock`, pins `deploy/daemonset.yaml`'s image to `vX.Y.Z` and regenerates `CHANGELOG.md`.
 2. Merging that pull request builds `ghcr.io/slipmesh/roadwarriors:sha-<commit>`, tags it
-   `vX.Y.Z`, tags the commit and creates a GitHub Release with both CRDs, the namespace and the
-   DaemonSet attached.
+   `vX.Y.Z`, tags the commit and creates a GitHub Release with both CRDs, the namespace, the
+   DaemonSet, `slipmesh-rw` for Linux and the notices attached.
 
 ## License
 
