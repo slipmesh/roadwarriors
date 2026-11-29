@@ -255,13 +255,24 @@ fn a_pool_secret_is_made_plain_and_then_edited_through_stdin() {
         "{south:?}"
     );
 
-    // Random obfuscation waits for the sliplib that mints one.
-    let unmade = run(&["secret", "--pool", pool_arg], "");
-    assert!(!unmade.status.success(), "{unmade:?}");
-    assert!(
-        String::from_utf8_lossy(&unmade.stderr).contains("--plain"),
-        "{unmade:?}"
+    let obfuscated = String::from_utf8(rw(&["secret", "--pool", pool_arg], "").stdout).unwrap();
+    let held = keys(&obfuscated);
+    assert!(held.contains_key("awg.obfuscation.h1"), "{obfuscated}");
+    std::fs::write(&secret, &obfuscated).unwrap();
+    let printed = rw(
+        &[
+            "config",
+            "--pool",
+            pool_arg,
+            "--secret",
+            secret.to_str().unwrap(),
+            "--name",
+            "phone",
+        ],
+        "",
     );
+    let jc = format!("Jc = {}\n", held["awg.obfuscation.jc"]);
+    assert!(String::from_utf8(printed.stdout).unwrap().contains(&jc));
 }
 
 #[test]

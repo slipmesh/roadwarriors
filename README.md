@@ -71,8 +71,8 @@ cargo build --release --bin rw
 - `rw remove --pool <file> --name <name>` removes a client.
 - `rw config --pool <file> --secret <file> --name <name>` prints a client's config, its private
   key a placeholder unless `--private-key-file <file>` gives it, `-` reading stdin.
-- `rw secret --pool <file> --plain` prints a new Secret for a pool of plain WireGuard, its key
-  generated.
+- `rw secret --pool <file>` prints a new Secret for the pool, its key and obfuscation generated;
+  with `--plain`, for a pool of plain WireGuard, its key alone.
 - `rw secret --pool <file> <secret>`, `-` reading stdin, prints that Secret with each
   `--set <key>=<value>` applied; an empty value removes the key. `awg.private_key` takes only
   `new`, which generates a key, and `awg.obfuscation.header_protection_key` only `new` or an empty
