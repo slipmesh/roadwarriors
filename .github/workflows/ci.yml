@@ -1,5 +1,6 @@
 # Pull requests and pushes run the checks; only a merged release PR is built, in its own run, and
-# released as the image, with both CRDs, the namespace, the DaemonSet and `rw` for Linux attached.
+# released as the image, with both CRDs, the namespace, the DaemonSet and `slipmesh-rw` for Linux
+# attached.
 name: CI
 
 on:
@@ -50,7 +51,7 @@ jobs:
     if: needs.release-commit.outputs.version != ''
     uses: slipmesh/.github/.github/workflows/rust-build.yml@v4.0.2
     with:
-      binaries: roadwarriors rw
+      binaries: roadwarriors slipmesh-rw
 
   image:
     needs: build
@@ -105,9 +106,9 @@ jobs:
         grep -q "roadwarriors:$RELEASE_TAG" deploy/daemonset.yaml
         mkdir dist
         for arch in amd64 arm64; do
-          cp "binaries/$arch/release/rw" "dist/rw-linux-$arch"
+          cp "binaries/$arch/release/slipmesh-rw" "dist/slipmesh-rw-linux-$arch"
         done
         (cd dist && sha256sum -- * > SHA256SUMS)
       assets: >-
         deploy/pool-crd.yaml deploy/group-crd.yaml deploy/namespace.yaml deploy/daemonset.yaml
-        dist/rw-linux-amd64 dist/rw-linux-arm64 dist/SHA256SUMS
+        dist/slipmesh-rw-linux-amd64 dist/slipmesh-rw-linux-arm64 dist/SHA256SUMS

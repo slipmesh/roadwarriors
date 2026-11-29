@@ -1,4 +1,4 @@
-//! What `rw` does to a pool's manifest and prints for a client: a client added or removed, and the
+//! What `slipmesh-rw` does to a pool's manifest and prints for a client: a client added or removed, and the
 //! config a client imports, as text or a QR code.
 
 use crate::crd::{Client, RoadwarriorPool};
@@ -10,7 +10,7 @@ use sliplib_mesh::addressing;
 use sliplib_secrets::wireguard::PrivateKey;
 use std::net::IpAddr;
 
-/// A client's private key: known when `rw` just generated it or was given it, unknown otherwise.
+/// A client's private key: known when `slipmesh-rw` just generated it or was given it, unknown otherwise.
 #[derive(Debug)]
 pub enum ClientPrivateKey {
     Known(PrivateKey),
@@ -129,7 +129,7 @@ fn position(pool: &RoadwarriorPool, name: &str) -> Result<usize> {
         })
 }
 
-/// Refuses a pool by the CRD's CEL rules; a manifest `rw` is pointed at need not have been applied.
+/// Refuses a pool by the CRD's CEL rules; a manifest `slipmesh-rw` is pointed at need not have been applied.
 pub fn valid(pool: &RoadwarriorPool) -> Result<()> {
     pool.validate_cel()
         .map_err(|refused| anyhow!("pool {:?}: {refused}", pool_name(pool)))
@@ -430,7 +430,7 @@ mod tests {
         );
     }
 
-    // A manifest `rw` is pointed at need not have been applied.
+    // A manifest `slipmesh-rw` is pointed at need not have been applied.
     #[test]
     fn a_config_is_refused_for_a_pool_the_crd_refuses() {
         let mut pool = pool();

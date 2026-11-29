@@ -1,4 +1,4 @@
-//! `rw` as a caller runs it, on copies of the examples.
+//! The client tool as a caller runs it, on copies of the examples.
 
 use roadwarriors::crd::RoadwarriorPool;
 use std::io::Write;
@@ -8,14 +8,14 @@ use std::process::{Command, Output, Stdio};
 const KEY_C: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=";
 const KEY_D: &str = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA=";
 
-fn rw(args: &[&str], stdin: &str) -> Output {
+fn tool(args: &[&str], stdin: &str) -> Output {
     let output = run(args, stdin);
-    assert!(output.status.success(), "rw {args:?}: {output:?}");
+    assert!(output.status.success(), "slipmesh-rw {args:?}: {output:?}");
     output
 }
 
 fn run(args: &[&str], stdin: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rw"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_slipmesh-rw"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -51,7 +51,7 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
     let pool_arg = pool.to_str().unwrap();
     let secret_arg = secret.to_str().unwrap();
 
-    let added = rw(
+    let added = tool(
         &[
             "add",
             "--pool",
@@ -71,7 +71,7 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
     assert_eq!(clients(&pool), ["laptop", "phone", "tablet"]);
 
     // The Secret as `sops -d` hands it over.
-    let printed = rw(
+    let printed = tool(
         &[
             "config", "--pool", pool_arg, "--secret", "-", "--name", "tablet",
         ],
@@ -83,7 +83,7 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
         "{text}"
     );
 
-    let generated = rw(
+    let generated = tool(
         &[
             "add",
             "--pool",
@@ -113,7 +113,7 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
         .find(|line| line.starts_with("PrivateKey = "))
         .unwrap();
     std::fs::write(&key, line.trim_start_matches("PrivateKey = ")).unwrap();
-    let printed = rw(
+    let printed = tool(
         &[
             "config",
             "--pool",
@@ -172,7 +172,7 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
         "{both:?}"
     );
 
-    rw(&["remove", "--pool", pool_arg, "--name", "tablet"], "");
+    tool(&["remove", "--pool", pool_arg, "--name", "tablet"], "");
     assert_eq!(clients(&pool), ["laptop", "phone", "watch"]);
 }
 
@@ -197,11 +197,11 @@ fn a_pool_secret_is_made_plain_and_obfuscated_and_edited_through_stdin() {
     };
 
     let made =
-        String::from_utf8(rw(&["secret", "--pool", pool_arg, "--plain"], "").stdout).unwrap();
+        String::from_utf8(tool(&["secret", "--pool", pool_arg, "--plain"], "").stdout).unwrap();
     let plain = keys(&made);
     assert_eq!(plain.keys().collect::<Vec<_>>(), ["awg.private_key"]);
 
-    let edited = rw(
+    let edited = tool(
         &[
             "secret",
             "--pool",
@@ -227,7 +227,7 @@ fn a_pool_secret_is_made_plain_and_obfuscated_and_edited_through_stdin() {
 
     let secret = dir.path().join("secret.yaml");
     std::fs::write(&secret, &edited).unwrap();
-    let printed = rw(
+    let printed = tool(
         &[
             "config",
             "--pool",
@@ -255,11 +255,11 @@ fn a_pool_secret_is_made_plain_and_obfuscated_and_edited_through_stdin() {
         "{south:?}"
     );
 
-    let obfuscated = String::from_utf8(rw(&["secret", "--pool", pool_arg], "").stdout).unwrap();
+    let obfuscated = String::from_utf8(tool(&["secret", "--pool", pool_arg], "").stdout).unwrap();
     let held = keys(&obfuscated);
     assert!(held.contains_key("awg.obfuscation.h1"), "{obfuscated}");
     std::fs::write(&secret, &obfuscated).unwrap();
-    let printed = rw(
+    let printed = tool(
         &[
             "config",
             "--pool",
