@@ -414,7 +414,13 @@ impl Pass<'_> {
         self.report(pools, &planned, applied).await;
         let protocol = match route_protocol(node) {
             Ok(Some(protocol)) => protocol,
-            Ok(None) => return Ok(None),
+            Ok(None) => {
+                tracing::warn!(
+                    "no route protocol: the node lacks {}; no client route is installed or changed",
+                    route_proto_id(ROUTE_CLASS)
+                );
+                return Ok(None);
+            }
             Err(e) => {
                 tracing::error!(
                     error = format!("{e:#}"),
