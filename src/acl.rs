@@ -1,6 +1,9 @@
 //! The node's ACL as one nftables table, rendered whole from the pools and groups: what a client of
 //! a pool on the node starts is held to its groups' rules, in its order, and no match drops it.
 //!
+//! A group's addresses are its clients' in every pool, whether or not its `RoadwarriorGroup`
+//! exists; a group without one has no rules, and a list that reaches it drops there.
+//!
 //! Sets and chains are named by index, since a group's name can be 253 characters. No set or map
 //! carries a `comment`: the `nft` of kube-proxy before Kubernetes 1.36.3 crashes on a full
 //! recompute with one.
@@ -23,7 +26,7 @@ pub struct GroupMissing {
 }
 
 impl GroupMissing {
-    /// The reason of the `Ready` condition of a pool that names it.
+    /// The reason of the `Ready` condition of a pool whose list reaches it.
     pub const REASON: &str = "GroupMissing";
 }
 
@@ -37,6 +40,13 @@ impl fmt::Display for GroupMissing {
     }
 }
 
+/// The table, and each local pool whose lists reach a missing group, with the first it reaches.
+#[derive(Debug)]
+pub struct Acl {
+    pub table: String,
+    pub missing: BTreeMap<String, GroupMissing>,
+}
+
 /// The table for a node: `local` the pools it runs, `pools` every pool, for the addresses of a
 /// group's clients, and `prefix` the agent's interface prefix.
 pub fn render(
@@ -44,33 +54,64 @@ pub fn render(
     pools: &[&RoadwarriorPool],
     groups: &[&RoadwarriorGroup],
     prefix: &str,
-) -> Result<String, GroupMissing> {
-    let mut groups = groups.to_vec();
-    groups.sort_by_key(|group| name(&group.metadata));
-    let index: BTreeMap<&str, usize> = groups
+) -> Acl {
+    let defined: BTreeMap<&str, &RoadwarriorGroup> = groups
         .iter()
-        .enumerate()
-        .map(|(at, group)| (name(&group.metadata), at))
+        .map(|group| (name(&group.metadata), *group))
         .collect();
+    let named = pools
+        .iter()
+        .flat_map(|pool| &pool.spec.clients)
+        .flat_map(|client| &client.groups)
+        .chain(
+            groups
+                .iter()
+                .flat_map(|group| &group.spec.rules)
+                .filter_map(|rule| rule.group.as_ref()),
+        )
+        .map(String::as_str);
+    let names: Vec<&str> = defined
+        .keys()
+        .copied()
+        .chain(named)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let index: BTreeMap<&str, usize> = names.iter().enumerate().map(|(at, n)| (*n, at)).collect();
+    let mut missing = BTreeMap::new();
 
     // Each ordered list of groups in use, by first use, and each client address sent to it.
     let mut lists: Vec<Vec<usize>> = Vec::new();
     let mut sent = Families::<(IpNet, usize)>::default();
     for pool in local {
+        let pool_name = name(&pool.metadata);
         for client in &pool.spec.clients {
-            let list = client
+            for group in &client.groups {
+                let found = match defined.get(group.as_str()) {
+                    None => Some(GroupMissing {
+                        group: group.clone(),
+                        by: format!("client {} of pool {pool_name}", client.name),
+                    }),
+                    Some(defined_group) => defined_group
+                        .spec
+                        .rules
+                        .iter()
+                        .filter_map(|rule| rule.group.as_ref())
+                        .find(|named| !defined.contains_key(named.as_str()))
+                        .map(|named| GroupMissing {
+                            group: named.clone(),
+                            by: format!("group {group}"),
+                        }),
+                };
+                if let Some(found) = found {
+                    missing.entry(pool_name.to_owned()).or_insert(found);
+                }
+            }
+            let list: Vec<usize> = client
                 .groups
                 .iter()
-                .map(|group| {
-                    index
-                        .get(group.as_str())
-                        .copied()
-                        .ok_or_else(|| GroupMissing {
-                            group: group.clone(),
-                            by: format!("client {} of pool {}", client.name, name(&pool.metadata)),
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|group| index[group.as_str()])
+                .collect();
             let at = match lists.iter().position(|held| *held == list) {
                 Some(at) => at,
                 None => {
@@ -85,31 +126,13 @@ pub fn render(
     }
 
     let chained: BTreeSet<usize> = lists.iter().flatten().copied().collect();
-    for &at in &chained {
-        let group = groups[at];
-        for named in group
-            .spec
-            .rules
-            .iter()
-            .filter_map(|rule| rule.group.as_ref())
-        {
-            if !index.contains_key(named.as_str()) {
-                return Err(GroupMissing {
-                    group: named.clone(),
-                    by: format!("group {}", name(&group.metadata)),
-                });
-            }
-        }
-    }
 
-    let mut members = vec![Families::<IpNet>::default(); groups.len()];
+    let mut members = vec![Families::<IpNet>::default(); names.len()];
     for pool in pools {
         for client in &pool.spec.clients {
             for group in &client.groups {
-                if let Some(&at) = index.get(group.as_str()) {
-                    for net in parsed(&client.allowed_ips) {
-                        members[at].of(&net).push(net);
-                    }
+                for net in parsed(&client.allowed_ips) {
+                    members[index[group.as_str()]].of(&net).push(net);
                 }
             }
         }
@@ -154,7 +177,7 @@ pub fn render(
         &[
             "type filter hook prerouting priority dstnat - 10; policy accept;".to_owned(),
             format!("iifname != \"{prefix}*\" return"),
-            "ct state established,related accept".to_owned(),
+            "ct direction reply accept".to_owned(),
             "ct state invalid drop".to_owned(),
             "ip saddr vmap @lists-4".to_owned(),
             "ip6 saddr vmap @lists-6".to_owned(),
@@ -162,12 +185,15 @@ pub fn render(
         ],
     );
     for &at in &chained {
-        let lines: Vec<String> = groups[at]
-            .spec
-            .rules
-            .iter()
-            .flat_map(|rule| statements(rule, &index))
-            .collect();
+        let lines: Vec<String> = match defined.get(names[at]) {
+            Some(group) => group
+                .spec
+                .rules
+                .iter()
+                .flat_map(|rule| statements(rule, &index))
+                .collect(),
+            None => vec!["drop".to_owned()],
+        };
         chain(&mut out, &format!("group-{at}"), &lines);
     }
     for (at, list) in lists.iter().enumerate() {
@@ -179,7 +205,10 @@ pub fn render(
         chain(&mut out, &format!("list-{at}"), &lines);
     }
     out.push_str("}\n");
-    Ok(out)
+    Acl {
+        table: out,
+        missing,
+    }
 }
 
 /// IPv4 and IPv6 apart, as nftables types them.
@@ -258,7 +287,7 @@ fn statements(rule: &GroupRule, index: &BTreeMap<&str, usize>) -> Vec<String> {
         (Some(Protocol::Tcp), None) => " meta l4proto tcp".to_owned(),
         (Some(Protocol::Udp), None) => " meta l4proto udp".to_owned(),
         (Some(Protocol::Icmp), _) => " meta l4proto icmp".to_owned(),
-        (Some(Protocol::Icmpv6), _) => " meta l4proto ipv6-icmp".to_owned(),
+        (Some(Protocol::Icmpv6), _) => " meta l4proto icmpv6".to_owned(),
         (None, _) => String::new(),
     };
     let destinations = match (&rule.prefix, &rule.group) {
@@ -329,7 +358,7 @@ mod tests {
     fn table(clients: Value, groups: &[RoadwarriorGroup]) -> String {
         let north = pool("north", clients);
         let groups: Vec<&RoadwarriorGroup> = groups.iter().collect();
-        render(&[&north], &[&north], &groups, "rw-").unwrap()
+        render(&[&north], &[&north], &groups, "rw-").table
     }
 
     /// The body of chain `name`, its lines trimmed.
@@ -369,7 +398,7 @@ mod tests {
             [
                 "type filter hook prerouting priority dstnat - 10; policy accept;",
                 "iifname != \"rw-*\" return",
-                "ct state established,related accept",
+                "ct direction reply accept",
                 "ct state invalid drop",
                 "ip saddr vmap @lists-4",
                 "ip6 saddr vmap @lists-6",
@@ -449,7 +478,7 @@ mod tests {
                 "ip6 daddr 2001:db8::/32 tcp dport { 22, 8000-8100 } accept",
                 "ip daddr 192.0.2.0/24 drop",
                 "ip daddr 198.51.100.0/24 meta l4proto icmp accept",
-                "ip6 daddr ::/0 meta l4proto ipv6-icmp accept",
+                "ip6 daddr ::/0 meta l4proto icmpv6 accept",
                 "ip daddr @group-1-4 meta l4proto tcp accept",
                 "ip6 daddr @group-1-6 meta l4proto tcp accept",
             ]
@@ -478,7 +507,7 @@ mod tests {
         );
         let office = group("office", json!([{"action": "allow", "group": "staff"}]));
         let staff = group("staff", json!([{"action": "allow", "group": "office"}]));
-        let table = render(&[&north], &[&north, &south], &[&office, &staff], "rw-").unwrap();
+        let table = render(&[&north], &[&north, &south], &[&office, &staff], "rw-").table;
         for set in [
             "set group-1-4 {\n        type ipv4_addr\n        flags interval\n        auto-merge\n        \
              elements = { 203.0.113.5/32, 203.0.113.40/32 }\n    }",
@@ -510,31 +539,78 @@ mod tests {
     }
 
     #[test]
-    fn a_group_named_by_a_client_or_a_rule_must_exist() {
+    fn a_list_reaching_a_missing_group_drops_there_and_its_pool_alone_reports_it() {
+        let north = pool(
+            "north",
+            json!([client("laptop", &["203.0.113.5/32"], &["gone", "all"])]),
+        );
+        let east = pool(
+            "east",
+            json!([client("phone", &["203.0.113.6/32"], &["all"])]),
+        );
+        let acl = render(&[&north, &east], &[&north, &east], &[&all()], "rw-");
+        // Groups by name: all is group-0, gone group-1.
+        assert_eq!(chain(&acl.table, "group-1"), ["drop"]);
+        assert_eq!(
+            chain(&acl.table, "list-0"),
+            ["jump group-1", "jump group-0", "drop"]
+        );
+        let missing = GroupMissing {
+            group: "gone".to_owned(),
+            by: "client laptop of pool north".to_owned(),
+        };
+        let text = missing.to_string();
+        assert!(
+            text.contains("gone") && text.contains("client laptop of pool north"),
+            "{text}"
+        );
+        assert_eq!(acl.missing, BTreeMap::from([("north".to_owned(), missing)]));
+    }
+
+    #[test]
+    fn a_deny_of_a_group_without_its_resource_still_holds_its_clients() {
         let north = pool(
             "north",
             json!([client("laptop", &["203.0.113.5/32"], &["office"])]),
         );
-        assert_eq!(
-            render(&[&north], &[&north], &[], "rw-"),
-            Err(GroupMissing {
-                group: "office".to_owned(),
-                by: "client laptop of pool north".to_owned(),
-            })
+        let south = pool(
+            "south",
+            json!([client("server", &["192.0.2.10/32"], &["servers"])]),
         );
-        let office = group("office", json!([{"action": "allow", "group": "staff"}]));
-        let missing = render(&[&north], &[&north], &[&office], "rw-").unwrap_err();
-        assert_eq!(
-            missing,
-            GroupMissing {
-                group: "staff".to_owned(),
-                by: "group office".to_owned(),
-            }
+        let office = group(
+            "office",
+            json!([
+                {"action": "deny", "group": "servers"},
+                {"action": "allow", "prefix": "0.0.0.0/0"},
+            ]),
         );
-        let text = missing.to_string();
+        let acl = render(&[&north], &[&north, &south], &[&office], "rw-");
+        // office is group-0, servers group-1.
         assert!(
-            text.contains("staff") && text.contains("group office"),
-            "{text}"
+            acl.table.contains(
+                "set group-1-4 {\n        type ipv4_addr\n        flags interval\n        auto-merge\n        \
+                 elements = { 192.0.2.10/32 }\n    }"
+            ),
+            "{}",
+            acl.table
+        );
+        assert_eq!(
+            chain(&acl.table, "group-0"),
+            [
+                "ip daddr @group-1-4 drop",
+                "ip6 daddr @group-1-6 drop",
+                "ip daddr 0.0.0.0/0 accept",
+            ]
+        );
+        assert_eq!(
+            acl.missing,
+            BTreeMap::from([(
+                "north".to_owned(),
+                GroupMissing {
+                    group: "servers".to_owned(),
+                    by: "group office".to_owned(),
+                }
+            )])
         );
     }
 }

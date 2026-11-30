@@ -1,9 +1,10 @@
-//! On one node, every pool that names it: its interface converged from the pool and its Secret,
-//! the interfaces of the agent's prefix that no running pool names deleted, and each pool's status
-//! entry for the node applied.
+//! On one node, every pool that names it: the interfaces of the agent's prefix that no running pool
+//! names deleted, the ACL of the running pools applied, its interface converged from the pool and its
+//! Secret, and each pool's status entry for the node applied.
 
+use crate::acl::{self, GroupMissing};
 use crate::check::{self, NodeNetworks};
-use crate::crd::RoadwarriorPool;
+use crate::crd::{RoadwarriorGroup, RoadwarriorPool};
 use crate::metrics;
 use crate::plan::{self, Outcome};
 use crate::secret;
@@ -22,9 +23,11 @@ use sliplib_awg::interface;
 use sliplib_config::annotations::{INTERFACE_PREFIX_MESH, route_proto_id};
 use sliplib_kube::{Agent, ApiTimeouts};
 use sliplib_net::IpNet;
+use sliplib_net::nft;
 use sliplib_net::route::RtClient;
 use sliplib_runtime::Shutdown;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -35,6 +38,8 @@ const READY: &str = "Ready";
 const ROUTE_CLASS: &str = "roadwarriors";
 /// The reason of a pool that runs as it says.
 const CONFIGURED: &str = "Configured";
+/// The image's static `nft`.
+const NFT: &str = "/nft";
 
 /// What the node holds that a pass reads.
 #[derive(Debug, Default, PartialEq)]
@@ -84,18 +89,33 @@ pub fn facts(node: &Node, service_cidrs: &[ServiceCIDR]) -> Facts {
     }
 }
 
-/// The status patch of `pool` for `node`: its entry alone, under the node's field manager. The
-/// condition keeps the time of its last transition while its status and reason stay.
+/// The status patch of `pool` for `node`: its entry alone, under the node's field manager. A pool
+/// that runs with a list that reaches the missing group `missing` is not ready. The condition
+/// keeps the time of its last transition while its status and reason stay.
 pub fn status_patch(
     node: &str,
     pool: &RoadwarriorPool,
     outcome: &Outcome,
+    missing: Option<&GroupMissing>,
     now: &Time,
     applied: &mut Transitions,
 ) -> Value {
-    let (ready, reason, message, interface, clients) = match outcome {
-        Outcome::Run(entry) => ("True", CONFIGURED, "", Some(&entry.name), entry.peers.len()),
-        Outcome::Refused { reason, message } => ("False", *reason, message.as_str(), None, 0),
+    let (ready, reason, message, interface, clients) = match (outcome, missing) {
+        (Outcome::Run(entry), None) => (
+            "True",
+            CONFIGURED,
+            String::new(),
+            Some(&entry.name),
+            entry.peers.len(),
+        ),
+        (Outcome::Run(entry), Some(missing)) => (
+            "False",
+            GroupMissing::REASON,
+            missing.to_string(),
+            Some(&entry.name),
+            entry.peers.len(),
+        ),
+        (Outcome::Refused { reason, message }, _) => ("False", *reason, message.clone(), None, 0),
     };
     let name = pool.metadata.name.clone().unwrap_or_default();
     let stored = || {
@@ -167,6 +187,22 @@ pub fn route_protocol(node: &Node) -> Result<u8> {
         .with_context(|| format!("annotation {key}: {value:?} is not a protocol number"))
 }
 
+/// The pools of `pools` that `planned` runs.
+pub fn running<'a>(
+    pools: &'a [RoadwarriorPool],
+    planned: &[plan::Planned],
+) -> Vec<&'a RoadwarriorPool> {
+    pools
+        .iter()
+        .filter(|pool| {
+            planned.iter().any(|planned| {
+                Some(planned.pool.as_str()) == pool.metadata.name.as_deref()
+                    && matches!(planned.outcome, Outcome::Run(_))
+            })
+        })
+        .collect()
+}
+
 /// The running pools of `planned` whose interface has an index in `indexes`, with `protocol`.
 pub fn routing(planned: &[plan::Planned], indexes: &HashMap<String, u32>, protocol: u8) -> Routing {
     let interfaces = planned
@@ -235,8 +271,8 @@ fn field_manager(node: &str) -> PatchParams {
     PatchParams::apply(&format!("roadwarriors/{node}")).force()
 }
 
-/// Watches every pool, the Secrets of the pools' namespace, this node and every ServiceCIDR until
-/// `shutdown`, and runs a pass on each change once each has been listed, each pass's running
+/// Watches every pool and group, the Secrets of the pools' namespace, this node and every
+/// ServiceCIDR until `shutdown`, and runs a pass on each change once each has been listed, each pass's running
 /// clients sent to `clients`. A kernel error ends it.
 pub async fn run(
     agent: Agent,
@@ -248,11 +284,20 @@ pub async fn run(
     let pools: Api<RoadwarriorPool> = Api::all(agent.client.clone());
     let config = watcher::Config::default().timeout(timeouts.watch_secs);
     let (pool_store, pool_writer) = reflector::store();
+    let (group_store, group_writer) = reflector::store();
     let (secret_store, secret_writer) = reflector::store();
     let (cidr_store, cidr_writer) = reflector::store();
     let mut pool_events = std::pin::pin!(reflector(
         pool_writer,
         watcher(pools.clone(), config.clone()).default_backoff()
+    ));
+    let mut group_events = std::pin::pin!(reflector(
+        group_writer,
+        watcher(
+            Api::<RoadwarriorGroup>::all(agent.client.clone()),
+            config.clone()
+        )
+        .default_backoff()
     ));
     let mut secret_events = std::pin::pin!(reflector(
         secret_writer,
@@ -280,6 +325,7 @@ pub async fn run(
     loop {
         tokio::select! {
             Some(event) = pool_events.next() => listed.pools |= done("RoadwarriorPool", event),
+            Some(event) = group_events.next() => listed.groups |= done("RoadwarriorGroup", event),
             Some(event) = secret_events.next() => listed.secrets |= done("Secret", event),
             Some(event) = cidr_events.next() => listed.service_cidrs |= done("ServiceCIDR", event),
             Some(event) = node_events.next() => match event {
@@ -295,6 +341,8 @@ pub async fn run(
         }
         let pools_now: Vec<RoadwarriorPool> =
             pool_store.state().iter().map(|p| (**p).clone()).collect();
+        let groups_now: Vec<RoadwarriorGroup> =
+            group_store.state().iter().map(|g| (**g).clone()).collect();
         let secrets_now: Vec<Secret> = secret_store.state().iter().map(|s| (**s).clone()).collect();
         let cidrs_now: Vec<ServiceCIDR> =
             cidr_store.state().iter().map(|c| (**c).clone()).collect();
@@ -311,6 +359,7 @@ pub async fn run(
                 &mut applied,
                 node,
                 &pools_now,
+                &groups_now,
                 &secrets_now,
                 &cidrs_now,
             )
@@ -339,13 +388,14 @@ pub async fn run(
 #[derive(Default)]
 struct Listed {
     pools: bool,
+    groups: bool,
     secrets: bool,
     service_cidrs: bool,
 }
 
 impl Listed {
     fn all(&self) -> bool {
-        self.pools && self.secrets && self.service_cidrs
+        self.pools && self.groups && self.secrets && self.service_cidrs
     }
 }
 
@@ -377,6 +427,7 @@ impl Pass<'_> {
         applied: &mut Transitions,
         node: &Node,
         pools: &[RoadwarriorPool],
+        groups: &[RoadwarriorGroup],
         secrets: &[Secret],
         service_cidrs: &[ServiceCIDR],
     ) -> Result<Option<Routing>> {
@@ -407,6 +458,16 @@ impl Pass<'_> {
                 .await
                 .with_context(|| format!("failed to delete interface {name}"))?;
         }
+        // Before the interfaces, so that a client is held to its groups from its pool's first packet.
+        let all: Vec<&RoadwarriorPool> = pools.iter().collect();
+        let groups: Vec<&RoadwarriorGroup> = groups.iter().collect();
+        let acl = acl::render(&running(pools, &planned), &all, &groups, self.prefix);
+        nft::apply(Path::new(NFT), &acl.table)
+            .await
+            .context("failed to apply the ACL")?;
+        for (pool, missing) in &acl.missing {
+            tracing::warn!(pool, error = %missing, "a list of the pool drops at a missing group");
+        }
         for planned in &planned {
             if let Outcome::Run(entry) = &planned.outcome {
                 interface::ensure_interface(rt, awg, entry)
@@ -415,7 +476,7 @@ impl Pass<'_> {
             }
         }
         self.clients.send_replace(metrics::clients(&planned));
-        self.report(pools, &planned, applied).await;
+        self.report(pools, &planned, &acl.missing, applied).await;
         let protocol = match route_protocol(node) {
             Ok(protocol) => protocol,
             Err(e) => {
@@ -445,12 +506,14 @@ impl Pass<'_> {
         &self,
         pools: &[RoadwarriorPool],
         planned: &[plan::Planned],
+        missing: &BTreeMap<String, GroupMissing>,
         applied: &mut Transitions,
     ) {
         let now = Time(k8s_openapi::jiff::Timestamp::now());
         let manager = field_manager(self.node_name);
         for pool in pools {
-            let Some(patch) = patch_for(self.node_name, pool, planned, &now, applied) else {
+            let Some(patch) = patch_for(self.node_name, pool, planned, missing, &now, applied)
+            else {
                 continue;
             };
             let name = pool.metadata.name.as_deref().unwrap_or_default();
@@ -471,12 +534,20 @@ fn patch_for(
     node: &str,
     pool: &RoadwarriorPool,
     planned: &[plan::Planned],
+    missing: &BTreeMap<String, GroupMissing>,
     now: &Time,
     applied: &mut Transitions,
 ) -> Option<Value> {
     let name = pool.metadata.name.as_deref().unwrap_or_default();
     match planned.iter().find(|planned| planned.pool == name) {
-        Some(planned) => Some(status_patch(node, pool, &planned.outcome, now, applied)),
+        Some(planned) => Some(status_patch(
+            node,
+            pool,
+            &planned.outcome,
+            missing.get(name),
+            now,
+            applied,
+        )),
         None if has_entry(pool, node) => Some(unowned()),
         None => None,
     }
@@ -604,6 +675,7 @@ mod tests {
             "node-a",
             &pool(json!(null)),
             &run(),
+            None,
             &time(1000),
             &mut Transitions::default(),
         );
@@ -631,11 +703,69 @@ mod tests {
     }
 
     #[test]
+    fn a_running_pool_its_acl_cannot_hold_keeps_its_interface_and_reports_the_missing_group() {
+        let missing = acl::GroupMissing {
+            group: "staff".to_owned(),
+            by: "client laptop of pool north".to_owned(),
+        };
+        let patch = status_patch(
+            "node-a",
+            &pool(json!(null)),
+            &run(),
+            Some(&missing),
+            &time(1000),
+            &mut Transitions::default(),
+        );
+        let held = entry(&patch);
+        assert_eq!(held["interface"], "rw-north");
+        assert_eq!(held["clients"], 2);
+        let ready = &held["conditions"][0];
+        assert_eq!(
+            (&ready["status"], &ready["reason"], &ready["message"]),
+            (
+                &json!("False"),
+                &json!("GroupMissing"),
+                &json!(missing.to_string())
+            )
+        );
+        // A refused pool keeps its own reason.
+        let refused = status_patch(
+            "node-a",
+            &pool(json!(null)),
+            &refused(),
+            Some(&missing),
+            &time(1000),
+            &mut Transitions::default(),
+        );
+        assert_eq!(entry(&refused)["conditions"][0]["reason"], json!("Overlap"));
+    }
+
+    #[test]
+    fn the_acl_holds_the_pools_that_run() {
+        let north = pool(json!(null));
+        let south = {
+            let mut south = pool(json!(null));
+            south.metadata.name = Some("south".to_owned());
+            south
+        };
+        let pools = [north, south];
+        let held: Vec<Option<&str>> = running(
+            &pools,
+            &[planned("north", run()), planned("south", refused())],
+        )
+        .iter()
+        .map(|pool| pool.metadata.name.as_deref())
+        .collect();
+        assert_eq!(held, [Some("north")]);
+    }
+
+    #[test]
     fn a_refused_pool_reports_its_reason_and_message_and_no_interface() {
         let patch = status_patch(
             "node-a",
             &pool(json!(null)),
             &refused(),
+            None,
             &time(1000),
             &mut Transitions::default(),
         );
@@ -675,6 +805,7 @@ mod tests {
                 "node-a",
                 &pool(status),
                 outcome,
+                None,
                 &time(1000),
                 &mut Transitions::default(),
             );
@@ -726,6 +857,7 @@ mod tests {
             "node-a",
             &pool(stored.clone()),
             &run(),
+            None,
             &time(1000),
             &mut applied,
         );
@@ -736,6 +868,7 @@ mod tests {
             "node-a",
             &pool(stored.clone()),
             &refused(),
+            None,
             &time(1001),
             &mut applied,
         );
@@ -744,11 +877,19 @@ mod tests {
             "node-a",
             &pool(stored.clone()),
             &run(),
+            None,
             &time(1002),
             &mut applied,
         );
         assert_eq!(since(&again), json!(time(1002)));
-        let steady = status_patch("node-a", &pool(stored), &run(), &time(1003), &mut applied);
+        let steady = status_patch(
+            "node-a",
+            &pool(stored),
+            &run(),
+            None,
+            &time(1003),
+            &mut applied,
+        );
         assert_eq!(since(&steady), json!(time(1002)));
     }
 
@@ -768,12 +909,35 @@ mod tests {
                 "node-a",
                 pool,
                 planned,
+                &BTreeMap::new(),
                 &time(1000),
                 &mut Transitions::default(),
             )
         };
         let local = patch(&pool(json!(null)), &[planned("north", run())]).unwrap();
         assert_eq!(entry(&local)["node"], "node-a");
+        // Each pool by its own missing group, and no other pool's.
+        let reason = |missing: &str| {
+            let missing = BTreeMap::from([(
+                missing.to_owned(),
+                acl::GroupMissing {
+                    group: "gone".to_owned(),
+                    by: "client laptop".to_owned(),
+                },
+            )]);
+            let patch = patch_for(
+                "node-a",
+                &pool(json!(null)),
+                &[planned("north", run())],
+                &missing,
+                &time(1000),
+                &mut Transitions::default(),
+            )
+            .unwrap();
+            entry(&patch)["conditions"][0]["reason"].clone()
+        };
+        assert_eq!(reason("north"), json!("GroupMissing"));
+        assert_eq!(reason("south"), json!(CONFIGURED));
         // A patch of no status drops what this node's field manager applied.
         assert_eq!(
             patch(&with_entry, &[planned("south", run())]),
@@ -800,16 +964,23 @@ mod tests {
             Err(watcher::Error::NoResourceVersion)
         ));
 
-        let all = |pools, secrets, service_cidrs| {
+        let all = |pools, groups, secrets, service_cidrs| {
             Listed {
                 pools,
+                groups,
                 secrets,
                 service_cidrs,
             }
             .all()
         };
-        assert!(all(true, true, true));
-        assert!(!all(false, true, true) && !all(true, false, true) && !all(true, true, false));
+        assert!(all(true, true, true, true));
+        for one_not in 0..4 {
+            let listed: Vec<bool> = (0..4).map(|at| at != one_not).collect();
+            assert!(
+                !all(listed[0], listed[1], listed[2], listed[3]),
+                "{listed:?}"
+            );
+        }
     }
 
     #[test]
