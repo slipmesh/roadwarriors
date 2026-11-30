@@ -415,9 +415,9 @@ impl Pass<'_> {
         let protocol = match route_protocol(node) {
             Ok(Some(protocol)) => protocol,
             Ok(None) => {
-                tracing::warn!(
-                    "no route protocol: the node lacks {}; no client route is installed or changed",
-                    route_proto_id(ROUTE_CLASS)
+                tracing::error!(
+                    annotation = %route_proto_id(ROUTE_CLASS),
+                    "no route protocol; the routes loop is not started or changed"
                 );
                 return Ok(None);
             }
