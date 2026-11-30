@@ -23,6 +23,9 @@ enum Command {
         /// every `amneziawg` interface that starts with it.
         #[arg(long)]
         interface_prefix: String,
+        /// Where `/metrics` is served.
+        #[arg(long)]
+        metrics: std::net::SocketAddr,
     },
 }
 
@@ -42,16 +45,22 @@ fn main() -> Result<()> {
             print!("{}", sliplib_yaml::to_string(&crd)?);
         }
         #[cfg(target_os = "linux")]
-        Command::Run { interface_prefix } => run(interface_prefix)?,
+        Command::Run {
+            interface_prefix,
+            metrics,
+        } => run(interface_prefix, metrics)?,
     }
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::main]
-async fn run(prefix: String) -> Result<()> {
+async fn run(prefix: String, listen: std::net::SocketAddr) -> Result<()> {
+    use anyhow::Context;
+    use roadwarriors::metrics;
     use sliplib_kube::ApiTimeouts;
     use std::time::Duration;
+    use tokio::sync::watch;
 
     /// Well inside the kubelet's default grace period of 30 s.
     const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -67,7 +76,12 @@ async fn run(prefix: String) -> Result<()> {
         SHUTDOWN_TIMEOUT,
         API_TIMEOUTS,
         move |agent, shutdown| async move {
-            roadwarriors::agent::run(agent, shutdown, &API_TIMEOUTS, &prefix).await
+            let listener = sliplib_runtime::metrics::bind(listen)
+                .with_context(|| format!("failed to bind the metrics socket to {listen}"))?;
+            tracing::info!(%listen, "metrics endpoint listening");
+            let (clients, scraped) = watch::channel(metrics::Clients::new());
+            tokio::spawn(metrics::serve(listener, scraped));
+            roadwarriors::agent::run(agent, shutdown, &API_TIMEOUTS, &prefix, &clients).await
         },
     )
     .await
