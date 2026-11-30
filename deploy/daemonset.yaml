@@ -89,7 +89,7 @@ spec:
       priorityClassName: system-node-critical
       containers:
         - name: roadwarriors
-          image: ghcr.io/slipmesh/roadwarriors:v0.1.0
+          image: ghcr.io/slipmesh/roadwarriors:v0.2.0
           # Root, which an added capability needs, with the node's links and routes and nothing more.
           securityContext:
             capabilities:

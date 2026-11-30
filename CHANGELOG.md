@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and follows [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-11-30
+
+### Added ✨
+
+- Serve each client's last handshake and bytes on /metrics (#16)
+- Apply the running pools' ACL as the nftables table inet roadwarriors (#18)
+
+### Fixed 🐛
+
+- Name slipmesh-rw in its own version line (#17)
+- Say when the node gives no route protocol (#19)
+
 ## [0.1.0] - 2026-11-29
 
 ### Breaking changes 💥
