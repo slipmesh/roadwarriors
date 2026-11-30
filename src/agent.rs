@@ -152,20 +152,18 @@ pub struct Routing {
     pub interfaces: BTreeMap<String, (u32, BTreeMap<String, Vec<IpNet>>)>,
 }
 
-/// The protocol of the clients' routes, from the node's annotation of the class `roadwarriors`;
-/// none without it.
-pub fn route_protocol(node: &Node) -> Result<Option<u8>> {
+/// The protocol of the clients' routes, from the node's annotation of the class `roadwarriors`.
+pub fn route_protocol(node: &Node) -> Result<u8> {
     let key = route_proto_id(ROUTE_CLASS);
-    node.metadata
+    let value = node
+        .metadata
         .annotations
         .as_ref()
         .and_then(|annotations| annotations.get(&key))
-        .map(|value| {
-            value
-                .parse()
-                .with_context(|| format!("annotation {key}: {value:?} is not a protocol number"))
-        })
-        .transpose()
+        .with_context(|| format!("annotation {key} is missing"))?;
+    value
+        .parse()
+        .with_context(|| format!("annotation {key}: {value:?} is not a protocol number"))
 }
 
 /// The running pools of `planned` whose interface has an index in `indexes`, with `protocol`.
@@ -413,12 +411,11 @@ impl Pass<'_> {
         }
         self.report(pools, &planned, applied).await;
         let protocol = match route_protocol(node) {
-            Ok(Some(protocol)) => protocol,
-            Ok(None) => return Ok(None),
+            Ok(protocol) => protocol,
             Err(e) => {
                 tracing::error!(
                     error = format!("{e:#}"),
-                    "the route protocol is unreadable: the routes loop is left as it runs"
+                    "no route protocol; the routes loop is not started or changed"
                 );
                 return Ok(None);
             }
@@ -821,8 +818,12 @@ mod tests {
             }
             node(json!({"metadata": {"name": "node-a", "annotations": annotations}}))
         };
-        assert_eq!(route_protocol(&annotated(Some("151"))).unwrap(), Some(151));
-        assert_eq!(route_protocol(&annotated(None)).unwrap(), None);
+        assert_eq!(route_protocol(&annotated(Some("151"))).unwrap(), 151);
+        let missing = format!("{:#}", route_protocol(&annotated(None)).unwrap_err());
+        assert!(
+            missing.contains("slipmesh.net/route_proto_id.roadwarriors"),
+            "{missing}"
+        );
         assert!(route_protocol(&annotated(Some("lots"))).is_err());
     }
 
