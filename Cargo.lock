@@ -2490,8 +2490,8 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "sliplib-awg"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "futures",
  "genetlink",
@@ -2508,8 +2508,8 @@ dependencies = [
 
 [[package]]
 name = "sliplib-config"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "indexmap",
  "serde",
@@ -2521,8 +2521,8 @@ dependencies = [
 
 [[package]]
 name = "sliplib-fs"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "atomic-write-file",
  "thiserror 2.0.21",
@@ -2530,8 +2530,8 @@ dependencies = [
 
 [[package]]
 name = "sliplib-kube"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "anyhow",
  "futures",
@@ -2543,8 +2543,8 @@ dependencies = [
 
 [[package]]
 name = "sliplib-mesh"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "rand",
  "sliplib-config",
@@ -2555,8 +2555,8 @@ dependencies = [
 
 [[package]]
 name = "sliplib-net"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "futures",
  "ipnet",
@@ -2568,8 +2568,8 @@ dependencies = [
 
 [[package]]
 name = "sliplib-runtime"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2587,8 +2587,8 @@ dependencies = [
 
 [[package]]
 name = "sliplib-secrets"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "base64 0.23.1",
  "curve25519-dalek",
@@ -2599,8 +2599,8 @@ dependencies = [
 
 [[package]]
 name = "sliplib-yaml"
-version = "0.30.0"
-source = "git+https://github.com/slipmesh/sliplib?tag=v0.30.0#cf9d0f2e92cb1a59f3adbc606cdbed6fe7202826"
+version = "0.31.0"
+source = "git+https://github.com/slipmesh/sliplib?tag=v0.31.0#f1b55500345f474c5663cef23b75925c3e0a9b63"
 dependencies = [
  "serde",
  "serde_path_to_error",
