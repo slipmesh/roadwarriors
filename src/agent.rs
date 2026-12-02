@@ -647,6 +647,8 @@ mod tests {
         let entry: sliplib_config::awg::InterfaceEntry = serde_json::from_value(json!({
             "name": "rw-north",
             "listen_port": 51820,
+            "addresses": [],
+            "obfuscation": {},
             "private_key": PrivateKey::generate().expose(),
             "peers": [{"public_key": "AAAA"}, {"public_key": "BBBB"}],
         }))
@@ -1009,6 +1011,8 @@ mod tests {
         let entry: sliplib_config::awg::InterfaceEntry = serde_json::from_value(json!({
             "name": "rw-north",
             "listen_port": 51820,
+            "addresses": [],
+            "obfuscation": {},
             "private_key": PrivateKey::generate().expose(),
             "peers": [
                 {"public_key": "AAAA", "allowed_ips": ["203.0.113.5/32", "2001:db8::5/128"]},
@@ -1019,7 +1023,10 @@ mod tests {
         let gone: sliplib_config::awg::InterfaceEntry = serde_json::from_value(json!({
             "name": "rw-gone",
             "listen_port": 51821,
+            "addresses": [],
+            "obfuscation": {},
             "private_key": PrivateKey::generate().expose(),
+            "peers": [],
         }))
         .unwrap();
         let planned = [

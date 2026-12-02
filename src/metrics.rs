@@ -150,6 +150,8 @@ mod tests {
         let entry: InterfaceEntry = serde_json::from_value(json!({
             "name": "rw-north",
             "listen_port": 51820,
+            "addresses": [],
+            "obfuscation": {},
             "private_key": PrivateKey::generate().expose(),
             "peers": [
                 {"public_key": "AAAA", "name": "laptop"},
