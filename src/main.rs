@@ -84,5 +84,6 @@ async fn run(prefix: String, listen: std::net::SocketAddr) -> Result<()> {
             roadwarriors::agent::run(agent, shutdown, &API_TIMEOUTS, &prefix, &clients).await
         },
     )
-    .await
+    .await?;
+    Ok(())
 }
