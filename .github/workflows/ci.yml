@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   checks:
-    uses: slipmesh/.github/.github/workflows/rust.yml@v4.0.2
+    uses: slipmesh/.github/.github/workflows/rust.yml@v4.0.3
 
   # The ignored tests need root to make a network namespace each, and the runner's nft.
   netns:
@@ -62,18 +62,18 @@ jobs:
 
   release-commit:
     if: github.event_name == 'push'
-    uses: slipmesh/.github/.github/workflows/release-commit.yml@v4.0.2
+    uses: slipmesh/.github/.github/workflows/release-commit.yml@v4.0.3
 
   build:
     needs: [release-commit, checks, netns, apiserver]
     if: needs.release-commit.outputs.version != ''
-    uses: slipmesh/.github/.github/workflows/rust-build.yml@v4.0.2
+    uses: slipmesh/.github/.github/workflows/rust-build.yml@v4.0.3
     with:
       binaries: roadwarriors slipmesh-rw
 
   image:
     needs: build
-    uses: slipmesh/.github/.github/workflows/image.yml@v4.0.2
+    uses: slipmesh/.github/.github/workflows/image.yml@v4.0.3
     permissions:
       contents: read
       packages: write
@@ -82,7 +82,7 @@ jobs:
   # would fail on fails here.
   image-check:
     if: github.event_name == 'pull_request'
-    uses: slipmesh/.github/.github/workflows/image.yml@v4.0.2
+    uses: slipmesh/.github/.github/workflows/image.yml@v4.0.3
     permissions:
       contents: read
       packages: write
@@ -92,7 +92,7 @@ jobs:
 
   promote:
     needs: [release-commit, image]
-    uses: slipmesh/.github/.github/workflows/promote.yml@v4.0.2
+    uses: slipmesh/.github/.github/workflows/promote.yml@v4.0.3
     permissions:
       contents: read
       packages: write
@@ -101,7 +101,7 @@ jobs:
 
   tag:
     needs: [release-commit, promote]
-    uses: slipmesh/.github/.github/workflows/tag-release.yml@v4.0.2
+    uses: slipmesh/.github/.github/workflows/tag-release.yml@v4.0.3
     permissions:
       contents: write
     with:
@@ -109,7 +109,7 @@ jobs:
 
   release:
     needs: [release-commit, tag]
-    uses: slipmesh/.github/.github/workflows/release.yml@v4.0.2
+    uses: slipmesh/.github/.github/workflows/release.yml@v4.0.3
     permissions:
       contents: write
     with:
