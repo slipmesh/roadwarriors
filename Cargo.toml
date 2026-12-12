@@ -54,7 +54,7 @@ sliplib-awg = { git = "https://github.com/slipmesh/sliplib", tag = "v0.36.1" }
 sliplib-kube = { git = "https://github.com/slipmesh/sliplib", tag = "v0.36.1" }
 sliplib-net = { git = "https://github.com/slipmesh/sliplib", tag = "v0.36.1", features = ["netlink", "nft"] }
 sliplib-runtime = { git = "https://github.com/slipmesh/sliplib", tag = "v0.36.1", features = ["metrics"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
