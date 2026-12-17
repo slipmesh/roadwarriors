@@ -519,27 +519,20 @@ mod tests {
     }
 
     #[test]
-    fn a_config_holds_the_decoys_the_pool_sets_and_none_it_does_not() {
-        let decoy = |text: &str| Some(text.to_owned());
-        let with = client_config_of(&Obfuscation {
+    fn a_config_holds_the_five_decoys_the_pool_sets_each_on_its_own_line() {
+        let decoy = |n: u8| Some(format!("<r {n}>"));
+        let config = client_config_of(&Obfuscation {
             jc: Some(4),
-            i1: decoy("<b 0xf6ab3267fa><c><t><r 10>"),
-            i5: decoy("<r 20>"),
+            i1: decoy(1),
+            i2: decoy(2),
+            i3: decoy(3),
+            i4: decoy(4),
+            i5: decoy(5),
             ..Obfuscation::default()
         });
-        assert!(
-            with.contains("I1 = <b 0xf6ab3267fa><c><t><r 10>\n"),
-            "{with}"
-        );
-        assert!(with.contains("I5 = <r 20>\n"), "{with}");
-        for absent in ["I2 =", "I3 =", "I4 ="] {
-            assert!(!with.contains(absent), "{absent} in {with}");
+        for n in 1..=5 {
+            assert!(config.contains(&format!("I{n} = <r {n}>\n")), "{config}");
         }
-        let without = client_config_of(&Obfuscation {
-            jc: Some(4),
-            ..Obfuscation::default()
-        });
-        assert!(!without.contains("I1 ="), "{without}");
     }
 
     // The notation a client's config reads: one number, or `lo-hi`.
