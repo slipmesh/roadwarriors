@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sliplib_awg::genl::AwgClient;
 use sliplib_awg::handshake;
 use sliplib_awg::interface;
-use sliplib_config::annotations::{INTERFACE_PREFIX_MESH, route_proto_id};
+use sliplib_config::annotations::{INTERFACE_PREFIX_MESH, UPLINK_MARK, route_proto_id};
 use sliplib_kube::{Agent, ApiTimeouts};
 use sliplib_net::IpNet;
 use sliplib_net::nft;
@@ -47,9 +47,12 @@ pub struct Facts {
     pub networks: NodeNetworks,
     /// `slipmesh.net/interface_prefix.mesh`.
     pub mesh_prefix: Option<String>,
+    /// `slipmesh.net/uplink_mark`, when it is a number.
+    pub uplink_mark: Option<u32>,
 }
 
-/// The node's InternalIPs, podCIDRs and mesh prefix, and every ServiceCIDR's networks.
+/// The node's InternalIPs, podCIDRs, mesh prefix and uplink mark, and every ServiceCIDR's
+/// networks.
 pub fn facts(node: &Node, service_cidrs: &[ServiceCIDR]) -> Facts {
     let internal_ips = node
         .status
@@ -86,7 +89,19 @@ pub fn facts(node: &Node, service_cidrs: &[ServiceCIDR]) -> Facts {
             service_cidrs,
         },
         mesh_prefix,
+        uplink_mark: uplink_mark(node),
     }
+}
+
+/// The mark of the node's annotation, none when it is missing or no number.
+fn uplink_mark(node: &Node) -> Option<u32> {
+    let value = node.metadata.annotations.as_ref()?.get(UPLINK_MARK)?;
+    value
+        .parse()
+        .inspect_err(|error| {
+            tracing::error!(annotation = UPLINK_MARK, value, %error, "not a number, so no mark is set");
+        })
+        .ok()
 }
 
 /// The status patch of `pool` for `node`: its entry alone, under the node's field manager. A pool
@@ -443,7 +458,14 @@ impl Pass<'_> {
             tracing::error!(error = clash, "nothing is touched");
             return Ok(None);
         }
-        let planned = plan::plan(pools, secrets, self.node_name, &facts.networks, self.prefix);
+        let planned = plan::plan(
+            pools,
+            secrets,
+            self.node_name,
+            &facts.networks,
+            self.prefix,
+            facts.uplink_mark,
+        );
         // First, so that a pool renamed on its port finds the port free.
         let links = rt
             .list_links_by_kind("amneziawg")
@@ -611,6 +633,7 @@ mod tests {
                     ],
                 },
                 mesh_prefix: Some("mesh-".to_owned()),
+                uplink_mark: None,
             }
         );
         assert_eq!(
@@ -982,6 +1005,28 @@ mod tests {
                 !all(listed[0], listed[1], listed[2], listed[3]),
                 "{listed:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_uplink_mark_is_the_nodes_annotation_when_it_is_a_number_and_none_otherwise() {
+        let annotated = |value: Option<&str>| {
+            let annotations: serde_json::Map<String, Value> = value
+                .map(|value| ("slipmesh.net/uplink_mark".to_owned(), json!(value)))
+                .into_iter()
+                .collect();
+            node(json!({"metadata": {"name": "node-a", "annotations": annotations}}))
+        };
+        for (value, mark) in [
+            (Some("1048576"), Some(1_048_576)),
+            (Some("4294967295"), Some(u32::MAX)),
+            (None, None),
+            (Some("lots"), None),
+            (Some("0x100000"), None),
+            (Some("-1"), None),
+            (Some("4294967296"), None),
+        ] {
+            assert_eq!(facts(&annotated(value), &[]).uplink_mark, mark, "{value:?}");
         }
     }
 

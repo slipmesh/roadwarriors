@@ -74,7 +74,10 @@ the agent:
 - applies the ACL of the pools it runs as the nftables table `inet roadwarriors`, hooked on
   prerouting before DNAT;
 - runs each pool that names the node as an AmneziaWG interface named `rw-<pool>`, with its key,
-  port and obfuscation and a peer per client;
+  port, obfuscation and, where the node carries the annotation `slipmesh.net/uplink_mark`, that
+  firewall mark, and a peer per client. The mark makes the module look up the route of its replies
+  with it, so that the node's rule for the mark sends a handshake reply out the way the request
+  came in; without the annotation the interface is left unmarked;
 - applies each pool's `status.nodes` entry for the node;
 - routes each client's `allowedIPs` through its pool's interface in `main` while its handshake is
   under 180 s old, under the protocol of the node's annotation
