@@ -31,7 +31,9 @@ One per pool; the agent names the pool's interface after it, behind its own pref
   `RoadwarriorGroup`s it is held to, in the order they are tried.
 
 `status.nodes` holds one entry per node, which that node writes: `observedGeneration`, the
-`interface`, the count of `clients` configured on it, and the `Ready` condition.
+`interface`, the count of `clients` configured on it, the `Ready` condition, and `connected`, the
+clients connected to the node, each by `publicKey` with `since`, the handshake at which the node
+first saw it connected. The entry has no `connected` while none is.
 
 The pool's Secret is an `Opaque` one in the namespace `slipmesh`: `awg.private_key`, the pool's
 private key in base64, and one `awg.obfuscation.<field>` per field of sliplib's `Obfuscation` the
@@ -80,8 +82,10 @@ the agent:
   came in; without the annotation the agent sends no mark, and one the interface already has stays;
 - applies each pool's `status.nodes` entry for the node;
 - routes each client's `allowedIPs` through its pool's interface in `main` while its handshake is
-  under 180 s old, under the protocol of the node's annotation
-  `slipmesh.net/route_proto_id.roadwarriors`; without the annotation it starts no routes loop.
+  under 180 s old and later than the `since` another node of the pool gives the client, under the
+  protocol of the node's annotation `slipmesh.net/route_proto_id.roadwarriors`; without the
+  annotation it starts no routes loop. A client's route therefore goes when it connects on another
+  node, or 180 s after its last handshake.
 
 It changes nothing until the node carries the annotation `slipmesh.net/interface_prefix.mesh`. A
 kernel error ends it, and the kubelet restarts it.

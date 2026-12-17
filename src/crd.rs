@@ -2,7 +2,7 @@
 //! its clients, and a `RoadwarriorGroup`, the ordered rules a client of the group is held to. Every
 //! rule is CEL, so the API server and the tests check the same text.
 
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use kube::{CustomResource, KubeSchema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -137,10 +137,27 @@ pub struct NodeStatus {
     pub interface: Option<String>,
     /// The clients configured on it.
     pub clients: u32,
+    /// The clients connected to it, each since the handshake at which the node first saw it
+    /// connected. The other nodes of the pool drop their routes to a client that connected later
+    /// than their own last handshake with it.
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["publicKey"]))]
+    #[schemars(length(max = MAX_CLIENTS))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connected: Vec<ConnectedClient>,
     #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["type"]))]
     #[schemars(length(max = 8))]
     #[serde(default)]
     pub conditions: Vec<Condition>,
+}
+
+/// One client connected to a node.
+#[derive(KubeSchema, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedClient {
+    /// The client's WireGuard public key, base64.
+    #[schemars(length(max = 44))]
+    pub public_key: String,
+    pub since: Time,
 }
 
 /// Read strictly, as a pool is.

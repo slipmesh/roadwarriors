@@ -181,6 +181,31 @@ spec:
                       x-kubernetes-list-map-keys:
                       - type
                       x-kubernetes-list-type: map
+                    connected:
+                      description: |-
+                        The clients connected to it, each since the handshake at which the node first saw it
+                        connected. The other nodes of the pool drop their routes to a client that connected later
+                        than their own last handshake with it.
+                      items:
+                        description: One client connected to a node.
+                        properties:
+                          publicKey:
+                            description: The client's WireGuard public key, base64.
+                            maxLength: 44
+                            type: string
+                          since:
+                            description: Time is a wrapper around time.Time which supports correct marshaling to YAML and JSON.  Wrappers are provided for many of the factory methods that the time package offers.
+                            format: date-time
+                            type: string
+                        required:
+                        - publicKey
+                        - since
+                        type: object
+                      maxItems: 256
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - publicKey
+                      x-kubernetes-list-type: map
                     interface:
                       description: The pool's interface on the node; left out while the pool is refused.
                       maxLength: 15
