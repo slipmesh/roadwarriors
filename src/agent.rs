@@ -5,6 +5,7 @@
 use crate::acl::{self, GroupMissing};
 use crate::check::{self, NodeNetworks};
 use crate::crd::{RoadwarriorGroup, RoadwarriorPool};
+use crate::handover::{self, Since};
 use crate::metrics;
 use crate::plan::{self, Outcome};
 use crate::secret;
@@ -22,7 +23,6 @@ use sliplib_awg::handshake;
 use sliplib_awg::interface;
 use sliplib_config::annotations::{INTERFACE_PREFIX_MESH, UPLINK_MARK, route_proto_id};
 use sliplib_kube::{Agent, ApiTimeouts};
-use sliplib_net::IpNet;
 use sliplib_net::nft;
 use sliplib_net::route::RtClient;
 use sliplib_runtime::Shutdown;
@@ -114,6 +114,7 @@ pub fn status_patch(
     missing: Option<&GroupMissing>,
     now: &Time,
     applied: &mut Transitions,
+    connected: &[(String, u64)],
 ) -> Value {
     let (ready, reason, message, interface, clients) = match (outcome, missing) {
         (Outcome::Run(entry), None) => (
@@ -173,6 +174,17 @@ pub fn status_patch(
     if let Some(interface) = interface {
         entry["interface"] = json!(interface);
     }
+    let connected: Vec<Value> = connected
+        .iter()
+        .filter_map(|(public_key, since)| {
+            let since =
+                Time(k8s_openapi::jiff::Timestamp::from_second(i64::try_from(*since).ok()?).ok()?);
+            Some(json!({"publicKey": public_key, "since": since}))
+        })
+        .collect();
+    if !connected.is_empty() {
+        entry["connected"] = json!(connected);
+    }
     json!({
         "apiVersion": API_VERSION,
         "kind": KIND,
@@ -181,11 +193,11 @@ pub fn status_patch(
 }
 
 /// The routes the handshake loop keeps: the protocol, and per running pool's interface its index
-/// and each client's addresses by public key.
+/// and each client by public key.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Routing {
     pub protocol: u8,
-    pub interfaces: BTreeMap<String, (u32, BTreeMap<String, Vec<IpNet>>)>,
+    pub interfaces: BTreeMap<String, (u32, BTreeMap<String, handshake::TrackedPeer>)>,
 }
 
 /// The protocol of the clients' routes, from the node's annotation of the class `roadwarriors`.
@@ -218,8 +230,14 @@ pub fn running<'a>(
         .collect()
 }
 
-/// The running pools of `planned` whose interface has an index in `indexes`, with `protocol`.
-pub fn routing(planned: &[plan::Planned], indexes: &HashMap<String, u32>, protocol: u8) -> Routing {
+/// The running pools of `planned` whose interface has an index in `indexes`, with `protocol`, each
+/// client with the `elsewhere` of its interface and key.
+pub fn routing(
+    planned: &[plan::Planned],
+    indexes: &HashMap<String, u32>,
+    protocol: u8,
+    elsewhere: &Since,
+) -> Routing {
     let interfaces = planned
         .iter()
         .filter_map(|planned| match &planned.outcome {
@@ -233,7 +251,13 @@ pub fn routing(planned: &[plan::Planned], indexes: &HashMap<String, u32>, protoc
                 .iter()
                 .filter_map(|peer| {
                     let ips = peer.allowed_ips.as_ref()?;
-                    Some((peer.public_key.clone(), ips.iter().map(|ip| ip.0).collect()))
+                    let client = handshake::TrackedPeer {
+                        allowed_ips: ips.iter().map(|ip| ip.0).collect(),
+                        elsewhere: elsewhere
+                            .get(&(entry.name.clone(), peer.public_key.clone()))
+                            .copied(),
+                    };
+                    Some((peer.public_key.clone(), client))
                 })
                 .collect();
             Some((entry.name.clone(), (index, peers)))
@@ -245,8 +269,14 @@ pub fn routing(planned: &[plan::Planned], indexes: &HashMap<String, u32>, protoc
     }
 }
 
-/// The handshake loop for `routing`, which keeps each fresh client's routes under its protocol.
-fn keep_routes(routing: Routing) -> Result<JoinHandle<()>> {
+/// The handshake loop for `routing`, which keeps each fresh client's routes under its protocol,
+/// and the verdicts it publishes.
+fn keep_routes(
+    routing: Routing,
+) -> Result<(
+    JoinHandle<()>,
+    watch::Receiver<handshake::ReconcileSnapshot>,
+)> {
     // Sockets of its own: a kernel dump the pass runs on the same socket meanwhile fails with EBUSY.
     let rt = RtClient::connect().context("failed to open rtnetlink")?;
     let awg = AwgClient::connect().context("failed to open the amneziawg netlink family")?;
@@ -259,11 +289,27 @@ fn keep_routes(routing: Routing) -> Result<JoinHandle<()>> {
             peers: peers.into_iter().collect(),
         })
         .collect();
-    // Nothing reads the verdict; the loop ignores a receiver gone.
-    let (verdict, _) = watch::channel(handshake::ReconcileSnapshot::default());
-    Ok(tokio::spawn(async move {
+    let (verdict, snapshots) = watch::channel(handshake::ReconcileSnapshot::default());
+    let task = tokio::spawn(async move {
         handshake::run(rt, awg, tracked, routing.protocol, verdict).await;
-    }))
+    });
+    Ok((task, snapshots))
+}
+
+/// The routes loop that runs, its routing, and the verdicts it publishes.
+type Running = (
+    Routing,
+    JoinHandle<()>,
+    watch::Receiver<handshake::ReconcileSnapshot>,
+);
+
+/// The loop's next verdict; none without a loop or once it has ended.
+async fn next_snapshot(
+    snapshots: Option<&mut watch::Receiver<handshake::ReconcileSnapshot>>,
+) -> Option<handshake::ReconcileSnapshot> {
+    let snapshots = snapshots?;
+    snapshots.changed().await.ok()?;
+    Some(snapshots.borrow_and_update().clone())
 }
 
 /// What this process last applied of each pool's `Ready` condition, by pool: the store lags its own
@@ -287,8 +333,9 @@ fn field_manager(node: &str) -> PatchParams {
 }
 
 /// Watches every pool and group, the Secrets of the pools' namespace, this node and every
-/// ServiceCIDR until `shutdown`, and runs a pass on each change once each has been listed, each pass's running
-/// clients sent to `clients`. A kernel error ends it.
+/// ServiceCIDR until `shutdown`, and runs a pass on each change once each has been listed, each
+/// pass's running clients sent to `clients`. A client that connects or leaves starts a pass too. A
+/// kernel error ends it.
 pub async fn run(
     agent: Agent,
     shutdown: Shutdown,
@@ -336,7 +383,8 @@ pub async fn run(
     let mut listed = Listed::default();
     let mut node: Option<Node> = None;
     let mut applied = Transitions::new();
-    let mut routes: Option<(Routing, JoinHandle<()>)> = None;
+    let mut routes: Option<Running> = None;
+    let mut held = Since::new();
     loop {
         tokio::select! {
             Some(event) = pool_events.next() => listed.pools |= done("RoadwarriorPool", event),
@@ -348,6 +396,17 @@ pub async fn run(
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "watch of this node failed, retrying"),
             },
+            Some(snapshot) = next_snapshot(
+                routes.as_mut().map(|(_, _, snapshots)| snapshots)
+            ) => {
+                let elsewhere = handover::elsewhere(&pool_store.state().iter().map(|p| (**p).clone()).collect::<Vec<_>>(), &agent.node, prefix);
+                let seen = handover::since_values(&held, &snapshot, &elsewhere);
+                // A verdict that changes nothing it holds starts no pass.
+                if seen == held {
+                    continue;
+                }
+                held = seen;
+            }
             () = shutdown.requested() => break,
         }
         let Some(node) = node.as_ref() else { continue };
@@ -377,22 +436,23 @@ pub async fn run(
                 &groups_now,
                 &secrets_now,
                 &cidrs_now,
+                &held,
             )
             .await?;
         // Restarted on every change: the loop seeds what it holds from the kernel's routes. A pass
         // that wants none leaves it as it runs, so that no routes are left unkept.
         if let Some(wanted) = wanted
-            && routes.as_ref().map(|(running, _)| running) != Some(&wanted)
+            && routes.as_ref().map(|(running, ..)| running) != Some(&wanted)
         {
-            if let Some((_, task)) = routes.take() {
+            if let Some((_, task, _)) = routes.take() {
                 task.abort();
                 let _ = task.await;
             }
-            let task = keep_routes(wanted.clone())?;
-            routes = Some((wanted, task));
+            let (task, snapshots) = keep_routes(wanted.clone())?;
+            routes = Some((wanted, task, snapshots));
         }
     }
-    if let Some((_, task)) = routes {
+    if let Some((_, task, _)) = routes {
         task.abort();
     }
     Ok(())
@@ -445,6 +505,7 @@ impl Pass<'_> {
         groups: &[RoadwarriorGroup],
         secrets: &[Secret],
         service_cidrs: &[ServiceCIDR],
+        held: &Since,
     ) -> Result<Option<Routing>> {
         let facts = facts(node, service_cidrs);
         let Some(mesh_prefix) = facts.mesh_prefix else {
@@ -498,7 +559,8 @@ impl Pass<'_> {
             }
         }
         self.clients.send_replace(metrics::clients(&planned));
-        self.report(pools, &planned, &acl.missing, applied).await;
+        self.report(pools, &planned, &acl.missing, applied, held)
+            .await;
         let protocol = match route_protocol(node) {
             Ok(protocol) => protocol,
             Err(e) => {
@@ -520,7 +582,8 @@ impl Pass<'_> {
                 indexes.insert(entry.name.clone(), index);
             }
         }
-        Ok(Some(routing(&planned, &indexes, protocol)))
+        let elsewhere = handover::elsewhere(pools, self.node_name, self.prefix);
+        Ok(Some(routing(&planned, &indexes, protocol, &elsewhere)))
     }
 
     /// Each local pool's entry applied, and dropped from each pool that no longer names the node.
@@ -530,11 +593,13 @@ impl Pass<'_> {
         planned: &[plan::Planned],
         missing: &BTreeMap<String, GroupMissing>,
         applied: &mut Transitions,
+        held: &Since,
     ) {
         let now = Time(k8s_openapi::jiff::Timestamp::now());
         let manager = field_manager(self.node_name);
         for pool in pools {
-            let Some(patch) = patch_for(self.node_name, pool, planned, missing, &now, applied)
+            let Some(patch) =
+                patch_for(self.node_name, pool, planned, missing, &now, applied, held)
             else {
                 continue;
             };
@@ -559,17 +624,25 @@ fn patch_for(
     missing: &BTreeMap<String, GroupMissing>,
     now: &Time,
     applied: &mut Transitions,
+    held: &Since,
 ) -> Option<Value> {
     let name = pool.metadata.name.as_deref().unwrap_or_default();
     match planned.iter().find(|planned| planned.pool == name) {
-        Some(planned) => Some(status_patch(
-            node,
-            pool,
-            &planned.outcome,
-            missing.get(name),
-            now,
-            applied,
-        )),
+        Some(planned) => {
+            let connected = match &planned.outcome {
+                Outcome::Run(entry) => handover::connected(held, &entry.name),
+                Outcome::Refused { .. } => Vec::new(),
+            };
+            Some(status_patch(
+                node,
+                pool,
+                &planned.outcome,
+                missing.get(name),
+                now,
+                applied,
+                &connected,
+            ))
+        }
         None if has_entry(pool, node) => Some(unowned()),
         None => None,
     }
@@ -586,6 +659,7 @@ fn has_entry(pool: &RoadwarriorPool, node: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sliplib_net::IpNet;
     use sliplib_secrets::wireguard::PrivateKey;
 
     fn node(value: Value) -> Node {
@@ -703,6 +777,7 @@ mod tests {
             None,
             &time(1000),
             &mut Transitions::default(),
+            &[],
         );
         let entry = entry(&patch);
         assert_eq!(entry["node"], "node-a");
@@ -728,6 +803,33 @@ mod tests {
     }
 
     #[test]
+    fn the_connected_clients_are_in_the_entry_by_key_with_their_time_and_left_out_when_none() {
+        let patch = |connected: &[(String, u64)]| {
+            status_patch(
+                "node-a",
+                &pool(json!(null)),
+                &run(),
+                None,
+                &time(1000),
+                &mut Transitions::default(),
+                connected,
+            )
+        };
+        let connected = [
+            ("AAAA".to_owned(), 1_702_807_200),
+            ("BBBB".to_owned(), 1_702_807_260),
+        ];
+        assert_eq!(
+            entry(&patch(&connected))["connected"],
+            json!([
+                {"publicKey": "AAAA", "since": "2023-12-17T10:00:00Z"},
+                {"publicKey": "BBBB", "since": "2023-12-17T10:01:00Z"},
+            ])
+        );
+        assert!(entry(&patch(&[])).get("connected").is_none());
+    }
+
+    #[test]
     fn a_running_pool_its_acl_cannot_hold_keeps_its_interface_and_reports_the_missing_group() {
         let missing = acl::GroupMissing {
             group: "staff".to_owned(),
@@ -740,6 +842,7 @@ mod tests {
             Some(&missing),
             &time(1000),
             &mut Transitions::default(),
+            &[],
         );
         let held = entry(&patch);
         assert_eq!(held["interface"], "rw-north");
@@ -761,6 +864,7 @@ mod tests {
             Some(&missing),
             &time(1000),
             &mut Transitions::default(),
+            &[],
         );
         assert_eq!(entry(&refused)["conditions"][0]["reason"], json!("Overlap"));
     }
@@ -793,6 +897,7 @@ mod tests {
             None,
             &time(1000),
             &mut Transitions::default(),
+            &[],
         );
         let entry = entry(&patch);
         assert!(entry.get("interface").is_none(), "{entry}");
@@ -833,6 +938,7 @@ mod tests {
                 None,
                 &time(1000),
                 &mut Transitions::default(),
+                &[],
             );
             entry(&patch)["conditions"][0]["lastTransitionTime"].clone()
         };
@@ -885,6 +991,7 @@ mod tests {
             None,
             &time(1000),
             &mut applied,
+            &[],
         );
         assert_eq!(since(&seeded), json!(time(500)));
 
@@ -896,6 +1003,7 @@ mod tests {
             None,
             &time(1001),
             &mut applied,
+            &[],
         );
         assert_eq!(since(&refused_at), json!(time(1001)));
         let again = status_patch(
@@ -905,6 +1013,7 @@ mod tests {
             None,
             &time(1002),
             &mut applied,
+            &[],
         );
         assert_eq!(since(&again), json!(time(1002)));
         let steady = status_patch(
@@ -914,6 +1023,7 @@ mod tests {
             None,
             &time(1003),
             &mut applied,
+            &[],
         );
         assert_eq!(since(&steady), json!(time(1002)));
     }
@@ -929,6 +1039,10 @@ mod tests {
     fn a_local_pool_gets_its_entry_and_one_that_left_the_node_loses_it() {
         let with_entry =
             pool(json!({"nodes": [{"node": "node-a", "observedGeneration": 2, "clients": 0}]}));
+        let held = Since::from([
+            (("rw-north".to_owned(), "AAAA".to_owned()), 1_702_807_200),
+            (("rw-south".to_owned(), "BBBB".to_owned()), 1_702_807_260),
+        ]);
         let patch = |pool: &RoadwarriorPool, planned: &[plan::Planned]| {
             patch_for(
                 "node-a",
@@ -937,10 +1051,15 @@ mod tests {
                 &BTreeMap::new(),
                 &time(1000),
                 &mut Transitions::default(),
+                &held,
             )
         };
         let local = patch(&pool(json!(null)), &[planned("north", run())]).unwrap();
         assert_eq!(entry(&local)["node"], "node-a");
+        // Only the clients of the pool's own interface.
+        let connected = entry(&local)["connected"].as_array().unwrap();
+        assert_eq!(connected.len(), 1, "{local}");
+        assert_eq!(connected[0]["publicKey"], "AAAA");
         // Each pool by its own missing group, and no other pool's.
         let reason = |missing: &str| {
             let missing = BTreeMap::from([(
@@ -957,6 +1076,7 @@ mod tests {
                 &missing,
                 &time(1000),
                 &mut Transitions::default(),
+                &Since::new(),
             )
             .unwrap();
             entry(&patch)["conditions"][0]["reason"].clone()
@@ -1082,8 +1202,13 @@ mod tests {
         ];
         let indexes = HashMap::from([("rw-north".to_owned(), 7)]);
         let net = |cidr: &str| cidr.parse::<IpNet>().unwrap();
+        // One client connected on another node, another interface's with the same key ignored.
+        let elsewhere = Since::from([
+            (("rw-north".to_owned(), "AAAA".to_owned()), 1_700_000_050),
+            (("rw-south".to_owned(), "BBBB".to_owned()), 1_700_000_060),
+        ]);
         assert_eq!(
-            routing(&planned, &indexes, 151),
+            routing(&planned, &indexes, 151, &elsewhere),
             Routing {
                 protocol: 151,
                 interfaces: BTreeMap::from([(
@@ -1093,9 +1218,21 @@ mod tests {
                         BTreeMap::from([
                             (
                                 "AAAA".to_owned(),
-                                vec![net("203.0.113.5/32"), net("2001:db8::5/128")]
+                                handshake::TrackedPeer {
+                                    allowed_ips: vec![
+                                        net("203.0.113.5/32"),
+                                        net("2001:db8::5/128")
+                                    ],
+                                    elsewhere: Some(1_700_000_050),
+                                }
                             ),
-                            ("BBBB".to_owned(), vec![net("203.0.113.6/32")]),
+                            (
+                                "BBBB".to_owned(),
+                                handshake::TrackedPeer {
+                                    allowed_ips: vec![net("203.0.113.6/32")],
+                                    elsewhere: None,
+                                }
+                            ),
                         ])
                     )
                 )]),
