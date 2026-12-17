@@ -29,13 +29,14 @@ pub enum Outcome {
 }
 
 /// Each pool that names `node`, checked against the node and the node's other pools, with the
-/// Secret of `secrets` it names.
+/// Secret of `secrets` it names, and each running one marked with `uplink_mark`.
 pub fn plan(
     pools: &[RoadwarriorPool],
     secrets: &[Secret],
     node: &str,
     networks: &NodeNetworks,
     prefix: &str,
+    uplink_mark: Option<u32>,
 ) -> Vec<Planned> {
     let local: Vec<&RoadwarriorPool> = pools
         .iter()
@@ -56,7 +57,7 @@ pub fn plan(
                     message: refusal.to_string(),
                 },
                 Ok(interface) => match held(pool, secrets) {
-                    Ok(held) => Outcome::Run(Box::new(entry(pool, interface, held))),
+                    Ok(held) => Outcome::Run(Box::new(entry(pool, interface, held, uplink_mark))),
                     Err(error) => Outcome::Refused {
                         reason: SECRET_UNREADABLE,
                         message: format!("{error:#}"),
@@ -86,7 +87,12 @@ fn held(pool: &RoadwarriorPool, secrets: &[Secret]) -> anyhow::Result<secret::Po
     secret::read(found)
 }
 
-fn entry(pool: &RoadwarriorPool, interface: String, held: secret::PoolSecret) -> InterfaceEntry {
+fn entry(
+    pool: &RoadwarriorPool,
+    interface: String,
+    held: secret::PoolSecret,
+    uplink_mark: Option<u32>,
+) -> InterfaceEntry {
     let networks = std::iter::once(&pool.spec.address).chain(&pool.spec.address6);
     InterfaceEntry {
         name: interface,
@@ -95,6 +101,7 @@ fn entry(pool: &RoadwarriorPool, interface: String, held: secret::PoolSecret) ->
         private_key: held.private_key,
         obfuscation: held.obfuscation,
         mtu: None,
+        fwmark: uplink_mark,
         peers: pool
             .spec
             .clients
@@ -219,7 +226,7 @@ mod tests {
             secret_of("south", &PrivateKey::generate()),
             secret_of("north-key", &key),
         ];
-        let planned = plan(&[north()], &secrets, "node-a", &networks(), "rw-");
+        let planned = plan(&[north()], &secrets, "node-a", &networks(), "rw-", None);
         let [
             Planned {
                 pool,
@@ -286,7 +293,14 @@ mod tests {
         let key = PrivateKey::generate();
         let south = pool("south", &["node-b"], "203.0.113.1/27", json!([]));
         let secrets = [secret_of("north-key", &key), secret_of("south", &key)];
-        let planned = plan(&[north(), south], &secrets, "node-a", &networks(), "rw-");
+        let planned = plan(
+            &[north(), south],
+            &secrets,
+            "node-a",
+            &networks(),
+            "rw-",
+            None,
+        );
         let runs: Vec<_> = planned
             .iter()
             .map(|p| (p.pool.as_str(), matches!(p.outcome, Outcome::Run(_))))
@@ -300,7 +314,14 @@ mod tests {
         let key = PrivateKey::generate();
         let south = pool("south", &["node-a"], "203.0.113.65/27", json!([]));
         let secrets = [secret_of("north-key", &key), secret_of("south", &key)];
-        let planned = plan(&[north(), south], &secrets, "node-a", &networks(), "rw-");
+        let planned = plan(
+            &[north(), south],
+            &secrets,
+            "node-a",
+            &networks(),
+            "rw-",
+            None,
+        );
         assert!(
             planned.iter().all(|p| matches!(p.outcome, Outcome::Run(_))),
             "{planned:?}"
@@ -309,9 +330,28 @@ mod tests {
         // A clash refuses both.
         let clash = pool("clash", &["node-a"], "203.0.113.1/27", json!([]));
         let secrets = [secret_of("north-key", &key), secret_of("clash", &key)];
-        let planned = plan(&[north(), clash], &secrets, "node-a", &networks(), "rw-");
+        let planned = plan(
+            &[north(), clash],
+            &secrets,
+            "node-a",
+            &networks(),
+            "rw-",
+            None,
+        );
         let reasons: Vec<_> = planned.iter().map(reason).collect();
         assert_eq!(reasons, ["Overlap", "Overlap"]);
+    }
+
+    #[test]
+    fn every_running_pool_is_given_the_nodes_uplink_mark_and_none_without_it() {
+        let secrets = [secret_of("north-key", &PrivateKey::generate())];
+        for mark in [Some(0x10_0000), None] {
+            let planned = plan(&[north()], &secrets, "node-a", &networks(), "rw-", mark);
+            let Outcome::Run(entry) = &planned[0].outcome else {
+                panic!("{planned:?}");
+            };
+            assert_eq!(entry.fwmark, mark);
+        }
     }
 
     #[test]
@@ -324,15 +364,16 @@ mod tests {
             "node-a",
             &networks(),
             "rw-",
+            None,
         );
         assert_eq!(reason(&planned[0]), "NameTooLong");
 
-        let planned = plan(&[north()], &[], "node-a", &networks(), "rw-");
+        let planned = plan(&[north()], &[], "node-a", &networks(), "rw-", None);
         assert_eq!(reason(&planned[0]), SECRET_UNREADABLE);
 
         let mut keyless = secret_of("north-key", &key);
         keyless.data.as_mut().unwrap().remove(secret::PRIVATE_KEY);
-        let planned = plan(&[north()], &[keyless], "node-a", &networks(), "rw-");
+        let planned = plan(&[north()], &[keyless], "node-a", &networks(), "rw-", None);
         assert_eq!(reason(&planned[0]), SECRET_UNREADABLE);
         let Outcome::Refused { message, .. } = &planned[0].outcome else {
             unreachable!()
@@ -352,6 +393,7 @@ mod tests {
             "node-a",
             &networks(),
             "rw-",
+            None,
         );
         let links: Vec<(String, u32)> = ["rw-north", "rw-south", "rw-gone", "mesh-b", "wg0"]
             .iter()
