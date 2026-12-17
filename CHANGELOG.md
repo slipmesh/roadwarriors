@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-17
+
+### Added ✨
+
+- Mark every pool interface with the node's uplink mark (#32)
+- Write the pool's decoys I1 to I5 into a client's config (#33)
+- Drop a client's route once it has connected on another node of the pool (#34)
+
+### Build system 🛠️
+
+- Update sliplib to v0.36.1 (main) (#28)
+- Update non-major (#30)
+
+### CI/CD ⚙️
+
+- Update dtolnay/rust-toolchain digest to e3de266 (#29)
+
 ## [0.2.1] - 2026-12-07
 
 ### Build system 🛠️
