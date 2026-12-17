@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn every_running_pool_is_marked_with_the_nodes_uplink_mark_and_left_unmarked_without_it() {
+    fn every_running_pool_is_given_the_nodes_uplink_mark_and_none_without_it() {
         let secrets = [secret_of("north-key", &PrivateKey::generate())];
         for mark in [Some(0x10_0000), None] {
             let planned = plan(&[north()], &secrets, "node-a", &networks(), "rw-", mark);

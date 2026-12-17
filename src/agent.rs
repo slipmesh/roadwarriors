@@ -99,7 +99,7 @@ fn uplink_mark(node: &Node) -> Option<u32> {
     value
         .parse()
         .inspect_err(|error| {
-            tracing::error!(annotation = UPLINK_MARK, value, %error, "not a number, so no mark is set");
+            tracing::error!(annotation = UPLINK_MARK, value, %error, "not a number, so no mark is sent");
         })
         .ok()
 }
