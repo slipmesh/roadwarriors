@@ -125,7 +125,9 @@ Elsewhere, Windows among them, it builds with `cargo build --release --bin slipm
 
 `add` and `config` take `--endpoint <host>` to dial in place of the pool's `endpoint`, `--qr` to
 print the config as a QR code too, and `--invert` to swap the code's dark and light modules. The
-manifest is written back without its comments.
+manifest is written back without its comments. A config carries the pool's decoys `I1` to `I5`
+where its Secret sets them; one with long decoys does not fit a QR code, and `--qr` then fails
+before the manifest is written, so such a config goes over as a file.
 
 ## Development
 

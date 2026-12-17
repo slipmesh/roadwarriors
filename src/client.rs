@@ -194,9 +194,10 @@ fn endpoint(pool: &RoadwarriorPool, chosen: Option<&str>) -> String {
 
 /// The WireGuard `.conf` shape, which AmneziaWG apps read with extra keys; those come only from a
 /// pool with obfuscation. `S1`..`S4`, `H1`..`H4`, the header protection key and the trailer switch
-/// are what both ends share. `Jc`, `Jmin` and `Jmax` are the sending end's alone, and go to the
-/// client because it initiates. The tuning values, the decoys and the cookie switch stay with the
-/// pool. No leading comment: no importer reads one.
+/// are what both ends share. `Jc`, `Jmin`, `Jmax` and `I1`..`I5` are the sending end's alone, and
+/// go to the client because it initiates: the decoys are what a side sends ahead of the handshakes
+/// it starts. The tuning values and the cookie switch stay with the pool. No leading comment: no
+/// importer reads one.
 fn render_client_config(
     private_key: &ClientPrivateKey,
     address: &[String],
@@ -220,7 +221,7 @@ fn render_client_config(
     if obfuscation != &Obfuscation::default() {
         macro_rules! field {
             ($label:literal, $f:ident) => {
-                if let Some(v) = obfuscation.$f {
+                if let Some(v) = &obfuscation.$f {
                     out.push_str(&format!(concat!($label, " = {}\n"), v));
                 }
             };
@@ -236,6 +237,11 @@ fn render_client_config(
         field!("H2", h2);
         field!("H3", h3);
         field!("H4", h4);
+        field!("I1", i1);
+        field!("I2", i2);
+        field!("I3", i3);
+        field!("I4", i4);
+        field!("I5", i5);
         if let Some(key) = &obfuscation.header_protection_key {
             out.push_str(&format!("HeaderProtectionKey = {}\n", key.expose()));
         }
@@ -510,6 +516,23 @@ mod tests {
              AllowedIPs = 0.0.0.0/0, ::/0\n\
              PersistentKeepalive = 25\n"
         );
+    }
+
+    #[test]
+    fn a_config_holds_the_five_decoys_the_pool_sets_each_on_its_own_line() {
+        let decoy = |n: u8| Some(format!("<r {n}>"));
+        let config = client_config_of(&Obfuscation {
+            jc: Some(4),
+            i1: decoy(1),
+            i2: decoy(2),
+            i3: decoy(3),
+            i4: decoy(4),
+            i5: decoy(5),
+            ..Obfuscation::default()
+        });
+        for n in 1..=5 {
+            assert!(config.contains(&format!("I{n} = <r {n}>\n")), "{config}");
+        }
     }
 
     // The notation a client's config reads: one number, or `lo-hi`.
