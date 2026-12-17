@@ -33,7 +33,7 @@ One per pool; the agent names the pool's interface after it, behind its own pref
 `status.nodes` holds one entry per node, which that node writes: `observedGeneration`, the
 `interface`, the count of `clients` configured on it, the `Ready` condition, and `connected`, the
 clients connected to the node, each by `publicKey` with `since`, the handshake at which the node
-first saw it connected. The entry has no `connected` while none is.
+saw it connect, or come back from another node. The entry has no `connected` while none is.
 
 The pool's Secret is an `Opaque` one in the namespace `slipmesh`: `awg.private_key`, the pool's
 private key in base64, and one `awg.obfuscation.<field>` per field of sliplib's `Obfuscation` the
@@ -69,7 +69,7 @@ kubectl apply -f deploy/daemonset.yaml
 [`deploy/daemonset.yaml`](deploy/daemonset.yaml) runs
 `roadwarriors run --interface-prefix=rw- --metrics=<address:port>` on every node, in `slipmesh`,
 with its RBAC. On each change to a pool, a group, a Secret in `slipmesh`, its node or a ServiceCIDR,
-the agent:
+and when a client connects or leaves, the agent:
 
 - deletes each `amneziawg` interface of its prefix that no running pool names, a refused pool's
   included, once it has listed the pools, the groups and the Secrets;

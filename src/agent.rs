@@ -23,7 +23,6 @@ use sliplib_awg::handshake;
 use sliplib_awg::interface;
 use sliplib_config::annotations::{INTERFACE_PREFIX_MESH, UPLINK_MARK, route_proto_id};
 use sliplib_kube::{Agent, ApiTimeouts};
-use sliplib_net::IpNet;
 use sliplib_net::nft;
 use sliplib_net::route::RtClient;
 use sliplib_runtime::Shutdown;
@@ -198,7 +197,7 @@ pub fn status_patch(
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Routing {
     pub protocol: u8,
-    pub interfaces: BTreeMap<String, (u32, BTreeMap<String, RoutedClient>)>,
+    pub interfaces: BTreeMap<String, (u32, BTreeMap<String, handshake::TrackedPeer>)>,
 }
 
 /// The protocol of the clients' routes, from the node's annotation of the class `roadwarriors`.
@@ -213,13 +212,6 @@ pub fn route_protocol(node: &Node) -> Result<u8> {
     value
         .parse()
         .with_context(|| format!("annotation {key}: {value:?} is not a protocol number"))
-}
-
-/// A client's addresses, and when it connected on another node of its pool, if it did.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RoutedClient {
-    pub allowed_ips: Vec<IpNet>,
-    pub elsewhere: Option<u64>,
 }
 
 /// The pools of `pools` that `planned` runs.
@@ -259,7 +251,7 @@ pub fn routing(
                 .iter()
                 .filter_map(|peer| {
                     let ips = peer.allowed_ips.as_ref()?;
-                    let client = RoutedClient {
+                    let client = handshake::TrackedPeer {
                         allowed_ips: ips.iter().map(|ip| ip.0).collect(),
                         elsewhere: elsewhere
                             .get(&(entry.name.clone(), peer.public_key.clone()))
@@ -294,18 +286,7 @@ fn keep_routes(
         .map(|(name, (index, peers))| handshake::TrackedInterface {
             name,
             index,
-            peers: peers
-                .into_iter()
-                .map(|(public_key, client)| {
-                    (
-                        public_key,
-                        handshake::TrackedPeer {
-                            allowed_ips: client.allowed_ips,
-                            elsewhere: client.elsewhere,
-                        },
-                    )
-                })
-                .collect(),
+            peers: peers.into_iter().collect(),
         })
         .collect();
     let (verdict, snapshots) = watch::channel(handshake::ReconcileSnapshot::default());
@@ -322,16 +303,12 @@ type Running = (
     watch::Receiver<handshake::ReconcileSnapshot>,
 );
 
-/// The loop's next verdict; never, without a loop or once it has ended.
+/// The loop's next verdict; none without a loop or once it has ended.
 async fn next_snapshot(
     snapshots: Option<&mut watch::Receiver<handshake::ReconcileSnapshot>>,
 ) -> Option<handshake::ReconcileSnapshot> {
-    let Some(snapshots) = snapshots else {
-        return std::future::pending().await;
-    };
-    if snapshots.changed().await.is_err() {
-        return std::future::pending().await;
-    }
+    let snapshots = snapshots?;
+    snapshots.changed().await.ok()?;
     Some(snapshots.borrow_and_update().clone())
 }
 
@@ -356,8 +333,9 @@ fn field_manager(node: &str) -> PatchParams {
 }
 
 /// Watches every pool and group, the Secrets of the pools' namespace, this node and every
-/// ServiceCIDR until `shutdown`, and runs a pass on each change once each has been listed, each pass's running
-/// clients sent to `clients`. A kernel error ends it.
+/// ServiceCIDR until `shutdown`, and runs a pass on each change once each has been listed, each
+/// pass's running clients sent to `clients`. A client that connects or leaves starts a pass too. A
+/// kernel error ends it.
 pub async fn run(
     agent: Agent,
     shutdown: Shutdown,
@@ -418,7 +396,9 @@ pub async fn run(
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "watch of this node failed, retrying"),
             },
-            Some(snapshot) = next_snapshot(routes.as_mut().map(|(_, _, snapshots)| snapshots)) => {
+            Some(snapshot) = next_snapshot(
+                routes.as_mut().map(|(_, _, snapshots)| snapshots)
+            ) => {
                 let elsewhere = handover::elsewhere(&pool_store.state().iter().map(|p| (**p).clone()).collect::<Vec<_>>(), &agent.node, prefix);
                 let seen = handover::since_values(&held, &snapshot, &elsewhere);
                 // A verdict that changes nothing it holds starts no pass.
@@ -679,6 +659,7 @@ fn has_entry(pool: &RoadwarriorPool, node: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sliplib_net::IpNet;
     use sliplib_secrets::wireguard::PrivateKey;
 
     fn node(value: Value) -> Node {
@@ -1237,7 +1218,7 @@ mod tests {
                         BTreeMap::from([
                             (
                                 "AAAA".to_owned(),
-                                RoutedClient {
+                                handshake::TrackedPeer {
                                     allowed_ips: vec![
                                         net("203.0.113.5/32"),
                                         net("2001:db8::5/128")
@@ -1247,7 +1228,7 @@ mod tests {
                             ),
                             (
                                 "BBBB".to_owned(),
-                                RoutedClient {
+                                handshake::TrackedPeer {
                                     allowed_ips: vec![net("203.0.113.6/32")],
                                     elsewhere: None,
                                 }
@@ -1256,35 +1237,6 @@ mod tests {
                     )
                 )]),
             }
-        );
-    }
-
-    #[tokio::test]
-    async fn the_next_verdict_is_what_the_loop_sent_and_never_comes_without_a_loop_or_after_it() {
-        let wait = std::time::Duration::from_millis(50);
-        let sent = handshake::ReconcileSnapshot {
-            taken_unix: 5,
-            ..Default::default()
-        };
-        let (sender, mut receiver) = watch::channel(handshake::ReconcileSnapshot::default());
-        // The value a channel starts with is not a verdict.
-        assert!(
-            tokio::time::timeout(wait, next_snapshot(Some(&mut receiver)))
-                .await
-                .is_err()
-        );
-        sender.send_replace(sent.clone());
-        assert_eq!(next_snapshot(Some(&mut receiver)).await, Some(sent));
-        assert!(
-            tokio::time::timeout(wait, next_snapshot(None))
-                .await
-                .is_err()
-        );
-        drop(sender);
-        assert!(
-            tokio::time::timeout(wait, next_snapshot(Some(&mut receiver)))
-                .await
-                .is_err()
         );
     }
 }

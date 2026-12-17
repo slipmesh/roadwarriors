@@ -137,9 +137,9 @@ pub struct NodeStatus {
     pub interface: Option<String>,
     /// The clients configured on it.
     pub clients: u32,
-    /// The clients connected to it, each since the handshake at which the node first saw it
-    /// connected. The other nodes of the pool drop their routes to a client that connected later
-    /// than their own last handshake with it.
+    /// The clients connected to it, each since the handshake at which the node saw it connect, or
+    /// come back from another node. The other nodes of the pool drop their routes to a client
+    /// that connected later than their own last handshake with it.
     #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["publicKey"]))]
     #[schemars(length(max = MAX_CLIENTS))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -4,6 +4,7 @@ pub mod agent;
 pub mod check;
 pub mod client;
 pub mod crd;
+#[cfg(target_os = "linux")]
 pub mod handover;
 #[cfg(target_os = "linux")]
 pub mod metrics;

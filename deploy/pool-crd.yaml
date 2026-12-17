@@ -183,9 +183,9 @@ spec:
                       x-kubernetes-list-type: map
                     connected:
                       description: |-
-                        The clients connected to it, each since the handshake at which the node first saw it
-                        connected. The other nodes of the pool drop their routes to a client that connected later
-                        than their own last handshake with it.
+                        The clients connected to it, each since the handshake at which the node saw it connect, or
+                        come back from another node. The other nodes of the pool drop their routes to a client
+                        that connected later than their own last handshake with it.
                       items:
                         description: One client connected to a node.
                         properties:

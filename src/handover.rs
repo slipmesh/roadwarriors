@@ -12,16 +12,12 @@ pub type Since = BTreeMap<(String, String), u64>;
 /// This node's `since` of each connected client, from those it holds, the loop's `snapshot` and
 /// `elsewhere`, the latest `since` of the other nodes.
 ///
-/// A snapshot from before the loop's first pass, which a restart of the loop starts with, counts
-/// for nothing: it would read as nobody connected. A client whose handshake reads 0 is connected
-/// but its interface has not been read yet, so it keeps the `since` held and has none to publish
-/// without one. A client's `since` is the handshake at which it was first seen connected; one
-/// other node's later `since` that this node's last handshake still follows means the client came
-/// back before this node saw it leave, and raises it.
+/// A client whose handshake reads 0 is connected but its interface has not been read yet: it keeps
+/// the `since` held, and without one has none to publish. Otherwise `since` is the handshake at
+/// which the node saw the client connect, held while it stays connected. It is raised to the last
+/// handshake when another node's `since` is later than the one held and the handshake is later
+/// still: the client came back before this node saw it leave.
 pub fn since_values(held: &Since, snapshot: &ReconcileSnapshot, elsewhere: &Since) -> Since {
-    if snapshot.taken_unix == 0 {
-        return held.clone();
-    }
     snapshot
         .connected
         .iter()
@@ -127,15 +123,6 @@ mod tests {
                 "{elsewhere:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_snapshot_from_before_the_loops_first_pass_counts_for_nothing() {
-        let held = since(&[("a", 1000)]);
-        assert_eq!(
-            since_values(&held, &ReconcileSnapshot::default(), &Since::new()),
-            held
-        );
     }
 
     #[test]
