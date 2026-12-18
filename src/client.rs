@@ -183,8 +183,7 @@ fn parse_allowed_ip(input: &str) -> Result<String> {
     let address: IpAddr = input
         .parse()
         .with_context(|| format!("--allowed-ips entry {input:?} is not an address"))?;
-    let prefix = if address.is_ipv4() { 32 } else { 128 };
-    Ok(format!("{address}/{prefix}"))
+    Ok(sliplib_net::IpNet::from(address).to_string())
 }
 
 /// The pool's `endpoint`, or the one chosen, at the pool's port unless it carries its own.
