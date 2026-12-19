@@ -10,15 +10,11 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 use sliplib_awg::genl::AwgClient;
 use sliplib_awg::handshake::{PeerStats, dump_peers};
-use sliplib_runtime::metrics::{Page, Rendering};
 use std::collections::{BTreeMap, HashMap};
-use std::num::NonZeroUsize;
+use std::net::SocketAddr;
 use std::time::Duration;
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-/// Scrapes served at once; past it a client waits in the listen backlog.
-const SCRAPES: NonZeroUsize = NonZeroUsize::new(4).unwrap();
 /// Netlink cannot cancel a request, so one that never answers would hold its scrape for good.
 const DUMP_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -107,21 +103,17 @@ async fn dump(clients: &Clients) -> Result<Dumps> {
     Ok(dumps)
 }
 
-/// Serves `/metrics` on `listener` for the clients `clients` last held, until the process ends.
-pub async fn serve(listener: TcpListener, clients: watch::Receiver<Clients>) {
-    sliplib_runtime::metrics::serve(listener, SCRAPES, move |path| {
-        (path == "/metrics").then(|| {
-            let clients = clients.borrow().clone();
-            let page: Rendering<anyhow::Error> = Box::pin(async move {
-                let dumps = tokio::time::timeout(DUMP_TIMEOUT, dump(&clients))
-                    .await
-                    .context("the dump timed out")??;
-                Ok(Page::openmetrics(&registry(&clients, &dumps))?)
-            });
-            page
-        })
+/// Serves `/metrics` on `listen` for the clients `clients` last held, until the process ends.
+pub fn serve(listen: SocketAddr, clients: watch::Receiver<Clients>) -> std::io::Result<()> {
+    sliplib_runtime::metrics::serve(listen, move || {
+        let clients = clients.borrow().clone();
+        async move {
+            let dumps = tokio::time::timeout(DUMP_TIMEOUT, dump(&clients))
+                .await
+                .context("the dump timed out")??;
+            anyhow::Ok(registry(&clients, &dumps))
+        }
     })
-    .await;
 }
 
 #[cfg(test)]

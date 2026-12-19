@@ -528,19 +528,9 @@ impl Pass<'_> {
             facts.uplink_mark,
         );
         // First, so that a pool renamed on its port finds the port free.
-        let links = rt
-            .list_links_by_kind("amneziawg")
+        interface::delete_unnamed(rt, self.prefix, &plan::interfaces(&planned))
             .await
-            .context("failed to list the amneziawg links")?;
-        for (name, index) in plan::stale(&links, self.prefix, &planned) {
-            tracing::info!(
-                interface = name,
-                "deleting an interface no running pool names"
-            );
-            rt.delete_link(*index)
-                .await
-                .with_context(|| format!("failed to delete interface {name}"))?;
-        }
+            .context("failed to delete the interfaces no running pool names")?;
         // Before the interfaces, so that a client is held to its groups from its pool's first packet.
         let all: Vec<&RoadwarriorPool> = pools.iter().collect();
         let groups: Vec<&RoadwarriorGroup> = groups.iter().collect();
