@@ -88,9 +88,8 @@ mod tests {
             .collect()
     }
 
-    fn snapshot(taken_unix: u64, connected: &[(&str, u64)]) -> ReconcileSnapshot {
+    fn snapshot(connected: &[(&str, u64)]) -> ReconcileSnapshot {
         ReconcileSnapshot {
-            taken_unix,
             connected: connected
                 .iter()
                 .map(|(public_key, handshake)| (key(public_key), *handshake))
@@ -100,12 +99,12 @@ mod tests {
 
     #[test]
     fn a_client_first_seen_connected_gets_its_handshake_as_since_and_a_gone_one_loses_it() {
-        let now = snapshot(2000, &[("a", 1000), ("b", 1010)]);
+        let now = snapshot(&[("a", 1000), ("b", 1010)]);
         assert_eq!(
             since_values(&Since::new(), &now, &Since::new()),
             since(&[("a", 1000), ("b", 1010)])
         );
-        let later = snapshot(2001, &[("b", 1010)]);
+        let later = snapshot(&[("b", 1010)]);
         assert_eq!(
             since_values(&since(&[("a", 1000), ("b", 1010)]), &later, &Since::new()),
             since(&[("b", 1010)])
@@ -115,7 +114,7 @@ mod tests {
     #[test]
     fn since_is_held_through_a_rekey_with_or_without_an_older_entry_of_another_node() {
         let held = since(&[("a", 1000)]);
-        let rekeyed = snapshot(2000, &[("a", 1120)]);
+        let rekeyed = snapshot(&[("a", 1120)]);
         for elsewhere in [Since::new(), since(&[("a", 900)]), since(&[("a", 1000)])] {
             assert_eq!(
                 since_values(&held, &rekeyed, &elsewhere),
@@ -127,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_handshake_of_zero_keeps_the_since_held_and_publishes_nothing_without_one() {
-        let unread = snapshot(2000, &[("a", 0), ("b", 0)]);
+        let unread = snapshot(&[("a", 0), ("b", 0)]);
         assert_eq!(
             since_values(&since(&[("a", 1000)]), &unread, &Since::new()),
             since(&[("a", 1000)])
@@ -150,7 +149,7 @@ mod tests {
             assert_eq!(
                 since_values(
                     &held,
-                    &snapshot(2000, &[("a", handshake)]),
+                    &snapshot(&[("a", handshake)]),
                     &since(&[("a", other)])
                 ),
                 since(&[("a", raised)]),
