@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-20
+
+### Build system 🛠️
+
+- Update sliplib to v0.40.0 (#38)
+- Update sliplib to v0.41.0 (#39)
+
+### Changed 🔧
+
+- Take an address's host prefix from IpNet (#37)
+
 ## [0.3.0] - 2026-12-17
 
 ### Added ✨
