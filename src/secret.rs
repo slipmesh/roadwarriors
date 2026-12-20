@@ -100,9 +100,8 @@ fn entries(secret: &Secret) -> Result<BTreeMap<String, String>> {
 
 /// A Secret named `name`, with a key and an obfuscation generated for it.
 pub fn obfuscated(name: &str) -> Result<Secret> {
-    let mut obfuscation = Obfuscation::default();
-    sliplib_mesh::mint::obfuscation(&mut obfuscation)
-        .with_context(|| format!("Secret {name:?}: its obfuscation"))?;
+    let obfuscation =
+        sliplib_mesh::mint::obfuscation(&Obfuscation::default(), &format!("Secret {name:?}"))?;
     let mut secret = plain(name);
     let data = secret.data.get_or_insert_default();
     let fields = sliplib_yaml::to_value(&obfuscation)?;

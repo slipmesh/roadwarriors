@@ -1,6 +1,5 @@
 //! What the agent makes of its node's pools, before it touches the kernel: each local pool as the
-//! interface it runs, or the refusal its status carries, and the interfaces of its prefix that no
-//! running pool names. A refused pool runs no interface.
+//! interface it runs, or the refusal its status carries. A refused pool runs no interface.
 
 use crate::check::{self, NodeNetworks};
 use crate::crd::RoadwarriorPool;
@@ -8,6 +7,7 @@ use crate::secret;
 use k8s_openapi::api::core::v1::Secret;
 use sliplib_config::Prefix;
 use sliplib_config::awg::{InterfaceEntry, PeerEntry};
+use std::collections::HashSet;
 
 /// The reason of a pool whose Secret is missing or refused.
 pub const SECRET_UNREADABLE: &str = "SecretUnreadable";
@@ -122,23 +122,14 @@ fn entry(
     }
 }
 
-/// The `amneziawg` links of `prefix`, of `links` as the kernel lists them by name and index, that
-/// no running pool names.
-pub fn stale<'a>(
-    links: &'a [(String, u32)],
-    prefix: &str,
-    planned: &[Planned],
-) -> Vec<&'a (String, u32)> {
-    let named: Vec<&str> = planned
+/// The running pools' interfaces.
+pub fn interfaces(planned: &[Planned]) -> HashSet<&str> {
+    planned
         .iter()
         .filter_map(|planned| match &planned.outcome {
             Outcome::Run(entry) => Some(entry.name.as_str()),
             Outcome::Refused { .. } => None,
         })
-        .collect();
-    links
-        .iter()
-        .filter(|(name, _)| name.starts_with(prefix) && !named.contains(&name.as_str()))
         .collect()
 }
 
@@ -383,7 +374,7 @@ mod tests {
 
     // A refused pool is an absent one: its link goes with the rest.
     #[test]
-    fn a_link_of_the_prefix_that_no_running_pool_names_is_stale() {
+    fn the_interfaces_are_those_of_the_running_pools_alone() {
         let key = PrivateKey::generate();
         let south = pool("south", &["node-a"], "203.0.113.65/27", json!([]));
         // north runs; south is refused, its Secret missing.
@@ -395,15 +386,6 @@ mod tests {
             "rw-",
             None,
         );
-        let links: Vec<(String, u32)> = ["rw-north", "rw-south", "rw-gone", "mesh-b", "wg0"]
-            .iter()
-            .zip(1..)
-            .map(|(name, index)| ((*name).to_owned(), index))
-            .collect();
-        let stale: Vec<_> = stale(&links, "rw-", &planned);
-        assert_eq!(
-            stale,
-            [&("rw-south".to_owned(), 2), &("rw-gone".to_owned(), 3)]
-        );
+        assert_eq!(interfaces(&planned), HashSet::from(["rw-north"]));
     }
 }

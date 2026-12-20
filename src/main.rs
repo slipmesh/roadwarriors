@@ -64,24 +64,19 @@ async fn run(prefix: String, listen: std::net::SocketAddr) -> Result<()> {
 
     /// Well inside the kubelet's default grace period of 30 s.
     const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-    const API_TIMEOUTS: ApiTimeouts = ApiTimeouts {
-        watch_secs: 60,
-        read: Duration::from_secs(65),
-    };
 
+    let timeouts = ApiTimeouts::default();
     sliplib_runtime::init_tracing();
     tracing::info!("{} {}", env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"));
     sliplib_kube::run(
         "roadwarriors",
         SHUTDOWN_TIMEOUT,
-        API_TIMEOUTS,
+        timeouts,
         move |agent, shutdown| async move {
-            let listener = sliplib_runtime::metrics::bind(listen)
-                .with_context(|| format!("failed to bind the metrics socket to {listen}"))?;
-            tracing::info!(%listen, "metrics endpoint listening");
             let (clients, scraped) = watch::channel(metrics::Clients::new());
-            tokio::spawn(metrics::serve(listener, scraped));
-            roadwarriors::agent::run(agent, shutdown, &API_TIMEOUTS, &prefix, &clients).await
+            metrics::serve(listen, scraped)
+                .with_context(|| format!("failed to bind the metrics socket to {listen}"))?;
+            roadwarriors::agent::run(agent, shutdown, &timeouts, &prefix, &clients).await
         },
     )
     .await?;
