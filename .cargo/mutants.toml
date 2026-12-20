@@ -9,5 +9,4 @@ exclude_re = [
   "Pass<'_>::report",
   "replace dump -> Result<Dumps>",
   "replace serve -> std::io::Result<\\(\\)>",
-  "in serve$",
 ]
