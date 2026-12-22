@@ -186,7 +186,7 @@ fn parse_allowed_ip(input: &str) -> Result<String> {
     Ok(sliplib_net::IpNet::from(address).to_string())
 }
 
-/// The pool's `endpoint`, or the one chosen, at the pool's port unless it carries its own.
+/// The pool's `endpoint`, or the one chosen, at the pool's port.
 fn endpoint(pool: &RoadwarriorPool, chosen: Option<&str>) -> String {
     addressing::endpoint(chosen.unwrap_or(&pool.spec.endpoint), pool.spec.port)
 }
