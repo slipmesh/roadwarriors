@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-22
+
+### Build system 🛠️
+
+- Update rust crate serde to 1.0.230 (#36)
+- Update pin-project-lite to 0.2.19 (#41)
+- Update rust crate tokio to 1.55.0 (#42)
+- Update sliplib to v0.42.1 (#31)
+
+### CI/CD ⚙️
+
+- Call the shared workflows from SvarogLab/.github v4.1.0 (#43)
+
 ## [0.3.1] - 2026-12-20
 
 ### Build system 🛠️
