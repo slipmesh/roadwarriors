@@ -249,15 +249,14 @@ pub fn routing(
             let peers = entry
                 .peers
                 .iter()
-                .filter_map(|peer| {
-                    let ips = peer.allowed_ips.as_ref()?;
+                .map(|peer| {
                     let client = handshake::TrackedPeer {
-                        allowed_ips: ips.iter().map(|ip| ip.0).collect(),
+                        allowed_ips: peer.allowed_ips.iter().map(|ip| ip.0).collect(),
                         elsewhere: elsewhere
                             .get(&(entry.name.clone(), peer.public_key.clone()))
                             .copied(),
                     };
-                    Some((peer.public_key.clone(), client))
+                    (peer.public_key.clone(), client)
                 })
                 .collect();
             Some((entry.name.clone(), (index, peers)))
@@ -737,7 +736,10 @@ mod tests {
             "addresses": [],
             "obfuscation": {},
             "private_key": PrivateKey::generate().expose(),
-            "peers": [{"public_key": "AAAA"}, {"public_key": "BBBB"}],
+            "peers": [
+                {"public_key": "AAAA", "name": "laptop", "allowed_ips": []},
+                {"public_key": "BBBB", "name": "phone", "allowed_ips": []},
+            ],
         }))
         .unwrap();
         Outcome::Run(Box::new(entry))
@@ -1170,8 +1172,12 @@ mod tests {
             "obfuscation": {},
             "private_key": PrivateKey::generate().expose(),
             "peers": [
-                {"public_key": "AAAA", "allowed_ips": ["203.0.113.5/32", "2001:db8::5/128"]},
-                {"public_key": "BBBB", "allowed_ips": ["203.0.113.6/32"]},
+                {
+                    "public_key": "AAAA",
+                    "name": "laptop",
+                    "allowed_ips": ["203.0.113.5/32", "2001:db8::5/128"],
+                },
+                {"public_key": "BBBB", "name": "phone", "allowed_ips": ["203.0.113.6/32"]},
             ],
         }))
         .unwrap();

@@ -39,12 +39,7 @@ pub fn clients(planned: &[Planned]) -> Clients {
                 let names = entry
                     .peers
                     .iter()
-                    .map(|peer| {
-                        (
-                            peer.public_key.clone(),
-                            peer.name.clone().unwrap_or_default(),
-                        )
-                    })
+                    .map(|peer| (peer.public_key.clone(), peer.name.clone()))
                     .collect();
                 Some((entry.name.clone(), (planned.pool.clone(), names)))
             }
@@ -146,8 +141,8 @@ mod tests {
             "obfuscation": {},
             "private_key": PrivateKey::generate().expose(),
             "peers": [
-                {"public_key": "AAAA", "name": "laptop"},
-                {"public_key": "BBBB", "name": "phone"},
+                {"public_key": "AAAA", "name": "laptop", "allowed_ips": []},
+                {"public_key": "BBBB", "name": "phone", "allowed_ips": []},
             ],
         }))
         .unwrap();

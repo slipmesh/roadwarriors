@@ -108,14 +108,12 @@ fn entry(
             .iter()
             .map(|client| PeerEntry {
                 public_key: client.public_key.clone(),
-                name: Some(client.name.clone()),
+                name: client.name.clone(),
                 endpoint: None,
-                allowed_ips: Some(
-                    check::parsed(&client.allowed_ips)
-                        .into_iter()
-                        .map(Prefix)
-                        .collect(),
-                ),
+                allowed_ips: check::parsed(&client.allowed_ips)
+                    .into_iter()
+                    .map(Prefix)
+                    .collect(),
                 persistent_keepalive: None,
             })
             .collect(),
@@ -248,14 +246,8 @@ mod tests {
             .iter()
             .map(|peer| {
                 assert!(peer.endpoint.is_none() && peer.persistent_keepalive.is_none());
-                let ips: Vec<String> = peer
-                    .allowed_ips
-                    .as_ref()
-                    .unwrap()
-                    .iter()
-                    .map(|ip| ip.0.to_string())
-                    .collect();
-                (peer.name.clone().unwrap(), peer.public_key.clone(), ips)
+                let ips: Vec<String> = peer.allowed_ips.iter().map(|ip| ip.0.to_string()).collect();
+                (peer.name.clone(), peer.public_key.clone(), ips)
             })
             .collect();
         assert_eq!(
