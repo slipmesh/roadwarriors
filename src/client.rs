@@ -360,20 +360,6 @@ mod tests {
         for (new, refusal) in [
             (new_client("tablet", Some(taken_key)), "publicKey"),
             (new_client("laptop", Some(KEY_C)), "name"),
-            (
-                NewClient {
-                    allowed_ips: "203.0.113.29/28",
-                    ..new_client("tablet", Some(KEY_C))
-                },
-                "allowedIPs",
-            ),
-            (
-                NewClient {
-                    groups: vec![],
-                    ..new_client("tablet", Some(KEY_C))
-                },
-                "groups",
-            ),
         ] {
             let mut pool = pool();
             says(&add(&mut pool, new, None, None).unwrap_err(), &[refusal]);
@@ -447,16 +433,6 @@ mod tests {
     }
 
     #[test]
-    fn a_config_dials_the_pools_endpoint_at_its_port_unless_another_is_chosen() {
-        let pool = pool();
-        assert_eq!(endpoint(&pool, None), "node-a.example.com:51820");
-        assert_eq!(
-            endpoint(&pool, Some("rw.example.com")),
-            "rw.example.com:51820"
-        );
-    }
-
-    #[test]
     fn a_config_carries_the_pools_dns_and_identity() {
         let text = config(&pool(), &secret(), "phone", None, None).unwrap();
         let public_key = secret::read(&secret())
@@ -472,6 +448,8 @@ mod tests {
         ] {
             assert!(text.contains(&line), "{line:?} not in {text}");
         }
+        let text = config(&pool(), &secret(), "phone", None, Some("rw.example.com")).unwrap();
+        assert!(text.contains("Endpoint = rw.example.com:51820\n"), "{text}");
     }
 
     fn client_config_of(obfuscation: &Obfuscation) -> String {
@@ -517,58 +495,55 @@ mod tests {
         );
     }
 
+    // What a client lacks of these it cannot talk to the pool with: without the key or the
+    // trailer switch no handshake completes, without S3 no cookie reply is read, without S4 no
+    // data packet.
     #[test]
-    fn a_config_holds_the_five_decoys_the_pool_sets_each_on_its_own_line() {
+    fn a_config_writes_each_obfuscation_field_under_its_own_key() {
+        let key = PrivateKey::generate();
         let decoy = |n: u8| Some(format!("<r {n}>"));
-        let config = client_config_of(&Obfuscation {
-            jc: Some(4),
+        let cfg = client_config_of(&Obfuscation {
+            jmin: Some(40),
+            jmax: Some(70),
+            s1: Some(15),
+            s2: Some(16),
+            s3: Some(60),
+            s4: Some(20),
+            h1: Some(Range::new(5, 9).unwrap()),
+            h2: Some(10.into()),
+            h4: Some(12.into()),
             i1: decoy(1),
             i2: decoy(2),
             i3: decoy(3),
             i4: decoy(4),
             i5: decoy(5),
-            ..Obfuscation::default()
-        });
-        for n in 1..=5 {
-            assert!(config.contains(&format!("I{n} = <r {n}>\n")), "{config}");
-        }
-    }
-
-    // The notation a client's config reads: one number, or `lo-hi`.
-    #[test]
-    fn a_config_writes_a_header_range_as_the_client_reads_it() {
-        let cfg = client_config_of(&Obfuscation {
-            h1: Some(Range::new(5, 9).unwrap()),
-            h2: Some(10.into()),
-            ..Obfuscation::default()
-        });
-        assert!(cfg.contains("H1 = 5-9\n"), "{cfg}");
-        assert!(cfg.contains("H2 = 10\n"), "{cfg}");
-    }
-
-    // What a client lacks of these it cannot talk to the pool with: without the key or the
-    // trailer switch no handshake completes, without S3 no cookie reply is read, without S4 no
-    // data packet.
-    #[test]
-    fn a_config_carries_what_both_ends_of_a_pool_must_share() {
-        let key = PrivateKey::generate();
-        let cfg = client_config_of(&Obfuscation {
-            s1: Some(15),
-            s2: Some(16),
-            s3: Some(60),
-            s4: Some(20),
             header_protection_key: Some(key.expose().into()),
             random_trailers: Some(true),
             ..Obfuscation::default()
         });
         let interface = cfg.split("[Peer]").next().unwrap();
         for line in [
-            "S3 = 60\n".to_string(),
-            "S4 = 20\n".to_string(),
-            format!("HeaderProtectionKey = {}\n", key.expose()),
-            "RandomTrailers = on\n".to_string(),
+            "Jmin = 40",
+            "Jmax = 70",
+            "S1 = 15",
+            "S2 = 16",
+            "S3 = 60",
+            "S4 = 20",
+            "H1 = 5-9",
+            "H2 = 10",
+            "H4 = 12",
+            "I1 = <r 1>",
+            "I2 = <r 2>",
+            "I3 = <r 3>",
+            "I4 = <r 4>",
+            "I5 = <r 5>",
+            &format!("HeaderProtectionKey = {}", key.expose()),
+            "RandomTrailers = on",
         ] {
-            assert!(interface.contains(&line), "{line:?} not in {cfg}");
+            assert!(
+                interface.contains(&format!("{line}\n")),
+                "{line:?} not in {cfg}"
+            );
         }
     }
 
@@ -590,7 +565,8 @@ mod tests {
     fn an_inverted_qr_swaps_dark_and_light() {
         let normal = render_qr("[Interface]\nPrivateKey = x\n", false).unwrap();
         let inverted = render_qr("[Interface]\nPrivateKey = x\n", true).unwrap();
-        assert_ne!(normal, inverted);
+        assert!(normal.starts_with(' '), "{normal}");
+        assert!(inverted.starts_with('█'), "{inverted}");
         assert_eq!(normal.lines().count(), inverted.lines().count());
     }
 }

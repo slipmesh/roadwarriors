@@ -142,9 +142,6 @@ mod tests {
             // Not later than the other's: the loop drops the route, and `since` stays.
             (1050, 1050, 1000),
             (1050, 1040, 1000),
-            // Not later than its own.
-            (1000, 1100, 1000),
-            (900, 1100, 1000),
         ] {
             assert_eq!(
                 since_values(

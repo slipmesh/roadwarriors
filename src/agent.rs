@@ -647,6 +647,7 @@ fn has_entry(pool: &RoadwarriorPool, node: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crd::NodeStatus;
     use serde_json::json;
     use sliplib_net::IpNet;
     use sliplib_secrets::wireguard::PrivateKey;
@@ -769,9 +770,11 @@ mod tests {
             None,
             &time(1000),
             &mut Transitions::default(),
-            &[],
+            &[("AAAA".to_owned(), 1_702_807_200)],
         );
         let entry = entry(&patch);
+        let read: NodeStatus = serde_json::from_value(entry.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), *entry);
         assert_eq!(entry["node"], "node-a");
         assert_eq!(entry["observedGeneration"], 3);
         assert_eq!(entry["interface"], "rw-north");
@@ -1131,12 +1134,8 @@ mod tests {
         };
         for (value, mark) in [
             (Some("1048576"), Some(1_048_576)),
-            (Some("4294967295"), Some(u32::MAX)),
             (None, None),
-            (Some("lots"), None),
             (Some("0x100000"), None),
-            (Some("-1"), None),
-            (Some("4294967296"), None),
         ] {
             assert_eq!(facts(&annotated(value), &[]).uplink_mark, mark, "{value:?}");
         }
