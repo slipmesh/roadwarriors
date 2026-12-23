@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-23
+
+### Build system 🛠️
+
+- Update sliplib to v0.43.0 (#45)
+- Take sliplib v0.44.0's required peer name and allowed ips (#46)
+
 ## [0.3.2] - 2026-12-22
 
 ### Build system 🛠️
