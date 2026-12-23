@@ -465,6 +465,7 @@ mod tests {
                         {"action": "deny", "prefix": "192.0.2.0/24"},
                         {"action": "allow", "prefix": "198.51.100.0/24", "protocol": "icmp"},
                         {"action": "allow", "prefix": "::/0", "protocol": "icmpv6"},
+                        {"action": "allow", "prefix": "192.0.2.123/32", "protocol": "udp"},
                         {"action": "allow", "group": "staff", "protocol": "tcp"},
                     ]),
                 ),
@@ -479,6 +480,7 @@ mod tests {
                 "ip daddr 192.0.2.0/24 drop",
                 "ip daddr 198.51.100.0/24 meta l4proto icmp accept",
                 "ip6 daddr ::/0 meta l4proto icmpv6 accept",
+                "ip daddr 192.0.2.123/32 meta l4proto udp accept",
                 "ip daddr @group-1-4 meta l4proto tcp accept",
                 "ip6 daddr @group-1-6 meta l4proto tcp accept",
             ]

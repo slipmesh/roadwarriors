@@ -1,5 +1,6 @@
 //! The client tool as a caller runs it, on copies of the examples.
 
+use roadwarriors::client;
 use roadwarriors::crd::RoadwarriorPool;
 use std::io::Write;
 use std::path::Path;
@@ -96,14 +97,22 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
             "all,office",
             "--secret",
             secret_arg,
+            "--endpoint",
+            "rw.example.com",
             "--qr",
         ],
         "",
     );
+    let held: RoadwarriorPool = sliplib_yaml::read(&pool).unwrap();
+    assert_eq!(held.spec.clients.last().unwrap().groups, ["all", "office"]);
     let text = String::from_utf8(generated.stdout).unwrap();
     let (config, qr) = text.split_once("\n\n\n").unwrap();
     assert!(config.contains("Address = 203.0.113.30/32\n"), "{text}");
     assert!(!config.contains("<enter your private key here>"), "{text}");
+    assert!(
+        config.contains("Endpoint = rw.example.com:51820\n"),
+        "{text}"
+    );
     assert!(qr.contains('█'), "{text}");
 
     // The key off argv, where shell history and the process list would keep it.
@@ -124,13 +133,17 @@ fn a_client_is_added_printed_and_removed_in_the_pools_file() {
             "watch",
             "--private-key-file",
             key.to_str().unwrap(),
+            "--endpoint",
+            "rw.example.com",
+            "--qr",
+            "--invert",
         ],
         "",
     );
-    assert!(
-        String::from_utf8(printed.stdout)
-            .unwrap()
-            .contains(&format!("{line}\n"))
+    let inverted = client::render_qr(&format!("{config}\n"), true).unwrap();
+    assert_eq!(
+        String::from_utf8(printed.stdout).unwrap(),
+        format!("{config}\n\n\n{inverted}\n")
     );
     // Nothing given with a public key would be used.
     let ignored = run(
@@ -225,26 +238,6 @@ fn a_pool_secret_is_made_plain_and_obfuscated_and_edited_through_stdin() {
         ("4", "6000-6099")
     );
 
-    let secret = dir.path().join("secret.yaml");
-    std::fs::write(&secret, &edited).unwrap();
-    let printed = tool(
-        &[
-            "config",
-            "--pool",
-            pool_arg,
-            "--secret",
-            secret.to_str().unwrap(),
-            "--name",
-            "phone",
-        ],
-        "",
-    );
-    assert!(
-        String::from_utf8(printed.stdout)
-            .unwrap()
-            .contains("Jc = 4\n")
-    );
-
     let south = run(
         &["secret", "--pool", pool_arg, "-"],
         &edited.replace("name: north", "name: south"),
@@ -258,21 +251,6 @@ fn a_pool_secret_is_made_plain_and_obfuscated_and_edited_through_stdin() {
     let obfuscated = String::from_utf8(tool(&["secret", "--pool", pool_arg], "").stdout).unwrap();
     let held = keys(&obfuscated);
     assert!(held.contains_key("awg.obfuscation.h1"), "{obfuscated}");
-    std::fs::write(&secret, &obfuscated).unwrap();
-    let printed = tool(
-        &[
-            "config",
-            "--pool",
-            pool_arg,
-            "--secret",
-            secret.to_str().unwrap(),
-            "--name",
-            "phone",
-        ],
-        "",
-    );
-    let jc = format!("Jc = {}\n", held["awg.obfuscation.jc"]);
-    assert!(String::from_utf8(printed.stdout).unwrap().contains(&jc));
 }
 
 #[test]

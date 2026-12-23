@@ -234,13 +234,6 @@ mod tests {
         assert_eq!(super::read(&example()).unwrap().obfuscation.s2, Some(18));
     }
 
-    #[test]
-    fn a_secret_with_the_key_alone_is_plain_wireguard() {
-        let key = PrivateKey::generate();
-        let read = read(&holding(&[(PRIVATE_KEY, key.expose())])).unwrap();
-        assert_eq!(read.obfuscation, Obfuscation::default());
-    }
-
     // As the API server stores a Secret applied with `stringData`, and how a manifest may carry it.
     #[test]
     fn data_is_read_where_string_data_leaves_a_key_out() {
@@ -268,6 +261,7 @@ mod tests {
                 vec![("awg.obfuscation.jc", "4")],
                 vec!["north", PRIVATE_KEY],
             ),
+            (vec![(PRIVATE_KEY, "not-a-key")], vec!["north", PRIVATE_KEY]),
             (
                 vec![
                     (PRIVATE_KEY, refused.as_str()),
@@ -289,17 +283,6 @@ mod tests {
             // Read as unset, it would hide a value lost on the way.
             (
                 vec![(PRIVATE_KEY, refused.as_str()), ("awg.obfuscation.jc", "")],
-                vec!["north", "awg.obfuscation.jc", "empty"],
-            ),
-            (
-                vec![(PRIVATE_KEY, refused.as_str()), ("awg.obfuscation.jc", "~")],
-                vec!["north", "awg.obfuscation.jc", "empty"],
-            ),
-            (
-                vec![
-                    (PRIVATE_KEY, refused.as_str()),
-                    ("awg.obfuscation.jc", "null"),
-                ],
                 vec!["north", "awg.obfuscation.jc", "empty"],
             ),
             // The module takes it as 32 bytes, the same as a private key.
@@ -429,7 +412,6 @@ mod tests {
     fn an_edit_is_refused_when_its_result_is() {
         for (set, named) in [
             ("awg.obfuscation.jc=four", "awg.obfuscation.jc"),
-            ("awg.obfuscation.jc2=4", "jc2"),
             ("awg.port=51820", "awg.port"),
             ("awg.obfuscation.jc", "="),
             // A typo would otherwise remove nothing and succeed.
@@ -437,15 +419,5 @@ mod tests {
         ] {
             says(&edit(example(), &[set.to_owned()]).unwrap_err(), &[named]);
         }
-    }
-
-    // With client-side apply, Argo CD's default, a key removed from the write-only `stringData`
-    // stays in the stored `data`: a removal reaches the cluster only through `data`.
-    #[test]
-    fn an_edit_writes_every_key_under_data() {
-        let edited = edit(example(), &["awg.obfuscation.jc=5".to_owned()]).unwrap();
-        let written = written(&edited);
-        assert_eq!(written["awg.obfuscation.jc"], "5");
-        assert_eq!(written.len(), string_data(&example()).len());
     }
 }

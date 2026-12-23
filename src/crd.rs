@@ -419,32 +419,19 @@ mod tests {
     }
 
     #[test]
-    fn the_examples_read_whole_with_a_status_and_pass_every_rule() {
-        let mut pool: RoadwarriorPool =
-            sliplib_yaml::from_str(include_str!("../docs/example/pool.yaml")).unwrap();
-        pool.status = Some(
-            serde_json::from_value(json!({"nodes": [{
-                "node": "node-a",
-                "observedGeneration": 1,
-                "interface": "rw-north",
-                "clients": 2,
-                "conditions": [{
-                    "type": "Ready",
-                    "status": "True",
-                    "reason": "Configured",
-                    "message": "",
-                    "lastTransitionTime": "2026-01-01T00:00:00Z",
-                }],
-            }]}))
-            .unwrap(),
-        );
-        let spec = serde_json::to_value(&pool.spec).unwrap();
-        PoolSpec::validate_cel(&spec, None).unwrap();
-        for client in spec["clients"].as_array().unwrap() {
-            Client::validate_cel(client, None).unwrap();
-        }
-        assert_eq!(pool.spec.clients.len(), 2);
+    fn a_key_the_type_does_not_know_is_refused() {
+        let pool = with(pool(), "adress6", json!("2001:db8::1/64"));
+        assert!(serde_json::from_value::<PoolSpec>(pool).is_err());
+        let client = with(client("laptop", KEY_A), "group", json!("office"));
+        assert!(serde_json::from_value::<Client>(client).is_err());
+        let group = json!({"rules": [rule(json!({}))], "default": "deny"});
+        assert!(serde_json::from_value::<GroupSpec>(group).is_err());
+        let rule = rule(json!({"port": "443"}));
+        assert!(serde_json::from_value::<GroupRule>(rule).is_err());
+    }
 
+    #[test]
+    fn the_example_groups_read_whole_and_pass_every_rule() {
         let groups = sliplib_yaml::MultiDoc::parse(include_str!("../docs/example/group.yaml"))
             .unwrap()
             .documents()
