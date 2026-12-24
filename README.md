@@ -66,6 +66,8 @@ kubectl apply -f deploy/pool-crd.yaml -f deploy/group-crd.yaml -f deploy/namespa
 kubectl apply -f deploy/daemonset.yaml
 ```
 
+The manifest sets no resource requests or limits: add your own.
+
 [`deploy/daemonset.yaml`](deploy/daemonset.yaml) runs
 `roadwarriors run --interface-prefix=rw- --metrics=<address:port>` on every node, in `slipmesh`,
 with its RBAC. On each change to a pool, a group, a Secret in `slipmesh`, its node or a ServiceCIDR,
